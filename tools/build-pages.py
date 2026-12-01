@@ -288,6 +288,7 @@ def load():
             rows.append({
                 "id": m.group(1), "cat": m.group(2),
                 "rare": "rare:true" in blk, "luxe": "luxe:true" in blk,
+                "banned": "banned:true" in blk,
                 "pk": one(r'pk:"([^"]*)"'),
                 "name": {"en": one(r'name:\{en:"([^"]*)"'),
                          "fr": one(r'name:\{[^}]*fr:"([^"]*)"')},
@@ -418,7 +419,7 @@ def page(i, lang, by_id, count, G):
 
     story = i["story"][lang] or i["story"][other]
     tip = i["tip"][lang] or i["tip"][other]
-    season = season_text(i["season"], lang)
+    season = "" if i["banned"] else season_text(i["season"], lang)   # a banned entry has no season to give
 
     # A paid entry shows its story and its kitchen tip like a free one. Its latin,
     # origin and flavour rows stay in the full version, and so does every line
@@ -427,9 +428,9 @@ def page(i, lang, by_id, count, G):
     rows = [(t["latin"], "<i>%s</i>" % e(i["latin"])) if i["latin"] and not paid else None,
             (t["family"], e(fam)),
             (t["origin"], e(i["origin"][lang] or i["origin"][other])) if (i["origin"][lang] or i["origin"][other]) and not paid else None,
-            (t["season"], e(season)),
+            (t["season"], e(season)) if season else None,
             (t["flavour"], " · ".join(e(I18N[lang]["flavors"].get(f, f)) for f in i["flavor"])) if i["flavor"] and not paid else None,
-            (t["price"], e(i["pk"])) if i["pk"] else None]
+            (t["price"], e(i["pk"])) if i["pk"] and not i["banned"] else None]
     facts = "".join("<tr><th>%s</th><td>%s</td></tr>" % (e(k), v)
                     for k, v in filter(None, rows))
 
@@ -1596,8 +1597,8 @@ def fiche_page(i, here, by_id, G, hit, dropped):
 
     origin, story, tip = (said(i[k]["fr"], k) for k in ("origin", "story", "tip"))
     tastes = " · ".join(e(I18N["fr"]["flavors"].get(f, f)) for f in i["flavor"])
-    rows = [(t["origin"], e(origin)), (t["season"], e(season_text(i["season"], "fr"))),
-            (t["flavour"], tastes), (t["price"], e(i["pk"]))]
+    rows = [(t["origin"], e(origin)), (t["season"], e("" if i["banned"] else season_text(i["season"], "fr"))),
+            (t["flavour"], tastes), (t["price"], e("" if i["banned"] else i["pk"]))]
     facts = "".join("<tr><th>%s</th><td>%s</td></tr>" % (e(k), v) for k, v in rows if v)
 
     body = ""

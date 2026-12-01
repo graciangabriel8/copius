@@ -60,6 +60,8 @@ INGREDIENTS.forEach(function (i) {
   if (Object.prototype.toString.call(i.season) !== "[object Array]") errors.push(i.id + ": season must be an array");
   else i.season.forEach(function (m) { if (m < 1 || m > 12) errors.push(i.id + ": bad month " + m); });
   if (!i.pairs || i.pairs.length < 3) errors.push(i.id + ": fewer than 3 pairings");
+  /* banned:true marks an entry not for sale in the EU: it carries no season and no price, and the atlas and the pages show neither. */
+  if (i.banned !== undefined && (i.banned !== true || i.season.length || i.price || i.pk)) errors.push(i.id + ": banned must be true, with season [] and no price or pk");
 });
 var byIdV = {}; INGREDIENTS.forEach(function (x) { byIdV[x.id] = x; });
 INGREDIENTS.forEach(function (i) {

@@ -653,7 +653,7 @@
         if (state.rareOnly && !i.rare) return false;
         if (state.luxeOnly && !i.luxe) return false;
         if (state.signOnly && !i.sign) return false;
-        if (state.priceBand !== "all" && (i.price || 2) !== +state.priceBand) return false;
+        if (state.priceBand !== "all" && (i.banned || (i.price || 2) !== +state.priceBand)) return false;
         if (state.flavour !== "all" && i.flavor.indexOf(state.flavour) === -1) return false;
         return true;
       }
@@ -850,8 +850,8 @@
         "<h3>" + esc(name(i)) + signMark(i) + (i.rare ? ' <span class="rare-mark" title="' + esc(t.rareMark) + '">✦</span>' : "") + (i.luxe ? ' <span class="luxe-mark" title="' + esc(t.luxeMark) + '">◆</span>' : "") + (i.coeur ? ' <span class="coeur-mark" title="' + esc(t.coeurMark) + '">♥</span>' : "") + "</h3>" +
         '<p class="latin">' + esc(i.custom ? t.creationLabel : i.latin) + "</p>" +
         '<p class="cat-line">' + esc(catLabel(i.cat)) + "</p>" +
-        '<p class="price-line"><span class="price-band" title="' + esc(T().priceLabel) + '">' +
-          "\u20ac".repeat(i.price || 2) + "</span></p>" +
+        (i.banned ? "" : '<p class="price-line"><span class="price-band" title="' + esc(T().priceLabel) + '">' +
+          "\u20ac".repeat(i.price || 2) + "</span></p>") +
         '<div class="tags">' + i.flavor.slice(0, 3).map(function (f) {
           return '<span class="tag">' + esc(t.flavors[f]) + "</span>";
         }).join("") + "</div>" +
@@ -1646,10 +1646,10 @@
       '<h2 id="modalTitle">' + esc(name(i)) + signMark(i) + (i.rare ? ' <span class="rare-mark" title="' + esc(t.rareMark) + '">✦</span>' : "") + (i.luxe ? ' <span class="luxe-mark" title="' + esc(t.luxeMark) + '">◆</span>' : "") + (i.coeur ? ' <span class="coeur-mark" title="' + esc(t.coeurMark) + '">♥</span>' : "") + "</h2>" +
       '<p class="m-latin">' + (i.custom ? esc(other) : esc(i.latin) + " · " + esc(other)) + "</p>" +
       (i.origin[state.lang] ? '<p class="m-origin">' + esc(t.origin) + " — " + esc(i.origin[state.lang]) + "</p>" : "") +
-      (i.price ? '<p class="m-price"><span class="price-band">' + "\u20ac".repeat(i.price) + "</span>" +
+      (i.price && !i.banned ? '<p class="m-price"><span class="price-band">' + "\u20ac".repeat(i.price) + "</span>" +
         (i.pk ? ' <span class="price-kg">' + esc(priceText(i.pk)) + "</span>" : "") +
         ' <span class="price-hint">' + esc(t.priceHint) + "</span></p>" : "") +
-      (i.custom ? "" : '<div class="m-season">' + seasonDots(i) + "</div>") +
+      (i.custom || i.banned ? "" : '<div class="m-season">' + seasonDots(i) + "</div>") +
       "</div></div>" +
       '<div class="m-tags">' + i.flavor.map(function (f) { return '<span class="tag">' + esc(t.flavors[f]) + "</span>"; }).join("") + "</div>" +
       (i.story[state.lang] ? "<h3>" + esc(i.custom ? t.notesLbl : t.story) + "</h3>" +
@@ -2395,6 +2395,12 @@
     pairsOf: itemPairs,
     textureOf: itemTexture,
     lineageOf: lineage,
+    /* The ingredient ids a recipe component lists; [] for anything else, and
+       for a component the free version does not carry. */
+    partsOf: function (id) {
+      var c = id.indexOf(COMP_PREFIX) === 0 && compById[id.slice(COMP_PREFIX.length)];
+      return c && c.ingredients ? c.ingredients.map(function (x) { return x.id; }) : [];
+    },
     neighboursOf: function (id) {
       /* A component is in no PAIRS row: its own list is its neighbours. */
       return PAIRS[id] ? Array.from(PAIRS[id]) : byId[id] && byId[id].isComp ? byId[id].pairs.slice() : [];

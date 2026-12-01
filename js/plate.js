@@ -60,15 +60,21 @@
      family and they are three different declarations — tree nuts (eight species
      and what is made from them), peanut, sesame — while chestnut, coconut, pine
      nut and most seeds in the same family are not on the list. So never by
-     family. Oils are included: only fully refined soybean oil is exempt. */
+     family. Each set lists the oils, pastes and blends made from its nut or
+     seed by id, since a record in another family (a fat, a sweet, a spice) is
+     in none of them. A variety is caught through its parent where it names
+     one, and a recipe component through the ingredients it lists (ctx.partsOf,
+     see the flags in judge). A product that merely may contain one is not
+     listed. */
   function set(s) { var o = {}; s.split(" ").forEach(function (k) { o[k] = 1; }); return o; }
   var TREE_NUTS = set("almond almond-flour marcona-almond largueta-almond avola-almond green-almond bitter-almond " +
     "hazelnut fresh-hazelnut cervione-hazelnut piedmont-hazelnut tombul-hazelnut hazelnut-flour " +
-    "walnut fresh-walnut green-walnut grenoble-walnut perigord-walnut walnut-oil " +
+    "walnut fresh-walnut green-walnut grenoble-walnut perigord-walnut walnut-oil huile-noix-perigord pickled-walnut " +
     "pistachio antep-pistachio bronte-pistachio pistachio-paste cashew pecan brazil-nut macadamia " +
+    "almond-oil hazelnut-oil macadamia-oil pistachio-oil orgeat-syrup dukkah " +
     "praline-paste gianduja marzipan");
   var PEANUT = set("peanut peanut-oil");
-  var SESAME = set("sesame black-sesame black-sesame-paste chinese-sesame-paste tahini");
+  var SESAME = set("sesame black-sesame black-sesame-paste chinese-sesame-paste tahini sesame-oil zaatar dukkah rayu ssamjang shichimi-togarashi");
   var ALLERGENS = [["treeNuts", TREE_NUTS], ["peanut", PEANUT], ["sesame", SESAME]];
 
   /* "crunch" (a crumble, a powder, a nougatine) and "acid" (a pickle) are roles
@@ -604,8 +610,16 @@
        Not a judgement on the plate: what a cook must write down. Runs from the
        first ingredient, because an allergen is an allergen at any count. */
     var flags = [], groups = [], hits = [];
+    /* What an item is made of, for the flags: its own lineage, and for a recipe
+       component the lineage of each ingredient it lists. A lab without the
+       components (free version) has none, and ctx.partsOf may be absent. */
+    function allergenIds(it) {
+      var ids = lin(it), parts = ctx.partsOf ? ctx.partsOf(it.id) : null;
+      if (parts && parts.length) parts.forEach(function (p) { ids = ids.concat(ctx.lineageOf ? ctx.lineageOf(p) : [p]); });
+      return ids;
+    }
     ALLERGENS.forEach(function (g) {
-      var found = items.filter(function (it) { return g[1][it.id]; });
+      var found = items.filter(function (it) { return allergenIds(it).some(function (k) { return g[1][k]; }); });
       if (!found.length) return;
       groups.push(g[0]);
       found.forEach(function (it) { if (hits.indexOf(it.id) < 0) hits.push(it.id); });
