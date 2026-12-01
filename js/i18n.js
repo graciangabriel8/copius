@@ -544,7 +544,7 @@ window.I18N = {
     chefIngredients: "Associé à",
     chefSite: "Site du restaurant",
     preparations: "Les préparations",
-    preparationsHint: "Un ingrédient, travaillé de plusieurs façons. Chacune change ce qu’il appelle à côté de lui.",
+    preparationsHint: "Un ingrédient, travaillé de plusieurs façons. Chacune change ce qui va bien avec.",
     pairsInForm: "En accord, sous cette forme",
     inTrios: "Combinaisons classiques",
     openLab: "Tester au Labo d’accords",

@@ -65,7 +65,7 @@ flavor:["nutty","toasty","bitter"],texture:["hard","crunchy","dry"],
 story:{en:"Baru is a legume, not a nut, and belongs to the same genus as the tonka bean — Dipteryx — gathered under wild savanna trees whose fruit cattle eat and scatter across the Cerrado. Roasting is not a matter of flavour here: the raw seed carries trypsin inhibitors and is not food until it has been through the oven.",
 fr:"Le baru est une légumineuse, non un fruit à coque, et relève du même genre que la fève tonka — Dipteryx — ramassé sous des arbres sauvages dont le bétail mange et disperse les fruits à travers le Cerrado. La torréfaction n’est pas ici affaire de goût : la graine crue porte des inhibiteurs de trypsine et n’est pas comestible avant le four."},
 tip:{en:"Twenty minutes at 180 °C, turned once — underroasted baru tastes green and sits heavily, and colour will not tell you, only smell. Salt it after roasting rather than before; the tannic finish wants salt and something acid beside it.",
-fr:"Vingt minutes à 180 °C, retournées une fois : sous-torréfié, le baru garde un goût vert et pèse, et rien dans la couleur ne le trahit — seule l’odeur. Salez après torréfaction plutôt qu’avant ; la finale tannique appelle du sel et un peu d’acidité."},
+fr:"Vingt minutes à 180 °C, retournées une fois : sous-torréfié, le baru garde un goût vert et pèse, et rien dans la couleur ne le trahit — seule l’odeur. Salez après torréfaction plutôt qu’avant ; la finale tannique demande du sel et un peu d’acidité."},
 pairs:["dark-chocolate","coffee","honey","banana","cassava","tonka","salt"],
 svg:'<ellipse class="f2 sf" cx="36" cy="52" rx="14" ry="18"/><ellipse class="f1 sf" cx="62" cy="54" rx="9" ry="13"/><path class="s" d="M36 36v32"/>'},
 

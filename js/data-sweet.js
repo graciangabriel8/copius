@@ -395,7 +395,7 @@ flavor:["honeyed","floral","sweet"],texture:["soft","chewy","moist"],
 story:{en:"Worker bees secrete wax from glands on the underside of the abdomen, spending several kilos of honey for every kilo of comb they build. Until the centrifugal extractor arrived in the 1860s all honey was sold this way — the jar is the modern form, not the comb.",
 fr:"Les ouvrières sécrètent la cire par des glandes situées sous l’abdomen, au prix de plusieurs kilos de miel pour un seul kilo de rayon. Jusqu’à l’invention de l’extracteur centrifuge, dans les années 1860, tout le miel se vendait ainsi : c’est le pot qui est moderne, pas le rayon."},
 tip:{en:"Cut it with a knife dipped in hot water and serve it at room temperature — straight from the fridge the wax chews like a candle. On a board it wants a hard salty cheese, not a soft one.",
-fr:"Coupez-le au couteau trempé dans l’eau chaude et servez-le à température ambiante : sorti du froid, la cire se mâche comme une bougie. Sur un plateau, il appelle une pâte dure et salée, pas un fromage frais."},
+fr:"Coupez-le au couteau trempé dans l’eau chaude et servez-le à température ambiante : sorti du froid, la cire se mâche comme une bougie. Sur un plateau, servez-le avec une pâte dure et salée, pas avec un fromage frais."},
 pairs:["pecorino","ricotta","blue-cheese","walnut","fig","prosciutto"],
 svg:'<path class="f2 sf" d="M48 20l12 7v14l-12 7-12-7V27z"/><path class="f1 sf" d="M33 46l12 7v14l-12 7-12-7V53z"/><path class="f1 sf" d="M63 46l12 7v14l-12 7-12-7V53z"/><circle class="dot" cx="48" cy="52" r="3"/>'},
 
