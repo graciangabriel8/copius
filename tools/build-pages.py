@@ -888,7 +888,7 @@ def dish_page(d, lang, by_id):
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>%(name)s — %(chef)s · Copius</title>
+<title>%(name)s — %(chefname)s · Copius</title>
 <meta name="description" content="%(desc)s">
 <link rel="canonical" href="%(here)s">
 <link rel="alternate" hreflang="%(lang)s" href="%(here)s">
@@ -930,6 +930,7 @@ def dish_page(d, lang, by_id):
         "year": (" · %s" % e(year)) if year != "\u2014" else "",
         "chef": ('<a href="../../chef/%s/">%s</a>' % (d["chef"]["id"], e(d["chef"]["name"]))
                  if d["chef"]["id"] in CHEF_IDS else e(d["chef"]["name"])), "years": e(years),
+        "chefname": e(d["chef"]["name"]),
         "locked": locked_block(t["lockGives"], lang, up), "inglbl": e(t["ing"]),
         "chips": " ".join(chip(by_id[x], lang, rel) for x in d["ingredients"] if x in by_id),
         "openatlas": e(t["openAtlas"]), "all": e(t["all"]),
