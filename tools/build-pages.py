@@ -40,21 +40,21 @@ SITE = "https://copius.fr"
 # opens and rebuild: it is the only thing standing between these pages and Google.
 INDEXABLE = True
 
-# What Google is asked to index (3 Nov 2026). On 26 Oct copius.fr fell out of the
-# rankings site-wide with its ~4,000 templated pages still indexed; the bet is
-# fewer pages, each one the best answer for its search. In the index, in both
-# languages: every paid entry (rare ingredients the big sites barely cover, where
-# nearly every click came from), the free entries in tools/index-keep.json (the
-# ones Google ranked or clicked), the month pages and the ingredient index. The
-# English pages stay: 14-27 Oct, 519 of the 1,185 pages Google showed and most
-# top searches were English. Every other generated page stays for readers but
-# carries noindex and moves to sitemap-noindex.xml: the other free entries (the
-# common ingredients, which encyclopaedias and recipe sites own) and the dish and
-# chef pages (a few lines of facts each). A page whose twin is out of the index
-# loses its hreflang links, which would point at a page Google was told not to
-# index. EN_INDEXED False keeps only the French pages.
+# What Google is asked to index (2 Dec 2026). On 26 Oct copius.fr fell out of the
+# rankings site-wide with its ~4,000 templated pages still indexed, and the cut of
+# 3 Nov (every paid entry kept) brought no recovery; the bet is fewer pages, each
+# one the best answer for its search. In the index, in both languages: the entries
+# and dishes in tools/index-keep.json (those people found on Google before the
+# drop), the ingredient index, and the pages that are not generated here (home,
+# about, legal). Every other generated page stays for readers and members but
+# carries noindex and moves to sitemap-noindex.xml: the other entries, paid or
+# free, the other dishes, the chef pages and the month pages. A page whose twin is
+# out of the index loses its hreflang links, which would point at a page Google
+# was told not to index; the keep list holds whole language pairs, so none of its
+# pages does. EN_INDEXED False keeps only the French pages.
 EN_INDEXED = True
-INDEX_KEEP = json.loads((ROOT / "tools" / "index-keep.json").read_text())["ids"]
+_KEEP = json.loads((ROOT / "tools" / "index-keep.json").read_text())
+INDEX_KEEP, DISH_KEEP = set(_KEEP["ids"]), set(_KEEP["dishes"])
 
 
 def indexed(url):
@@ -67,8 +67,11 @@ def indexed(url):
         return False
     m = re.match(r"/i/([^/]+)/$", p)
     if m:
-        return m.group(1) not in FREE or m.group(1) in INDEX_KEEP
-    return not re.match(r"/(dish|plat|chef)/", p)
+        return m.group(1) in INDEX_KEEP
+    m = re.match(r"/(?:dish|plat)/([^/]+)/$", p)
+    if m:
+        return m.group(1) in DISH_KEEP
+    return not re.match(r"/(dish|plat|chef|season|saison)/", p)
 
 
 ALTERNATE = re.compile(r'\n<link rel="alternate" hreflang="[^"]+" href="([^"]+)">')
@@ -1726,9 +1729,9 @@ def main():
         return
     VERSION = version()
     rows, FREE = load()
-    stray = sorted(set(INDEX_KEEP) - set(FREE))
+    stray = sorted(INDEX_KEEP - {i["id"] for i in rows}) + sorted(DISH_KEEP - {d["id"] for d in DISHES})
     if stray:
-        sys.exit("tools/index-keep.json: not free entries: %s" % ", ".join(stray))
+        sys.exit("tools/index-keep.json: no such entry or dish: %s" % ", ".join(stray))
     by_id = {i["id"]: i for i in rows}
     count = (len(rows), len({i["cat"] for i in rows}))
     G = link_graph(rows)
