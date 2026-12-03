@@ -32,6 +32,8 @@ jobs:
         run: python3 tools/check.py
       - name: The daily cards' retry on Instagram's download failure (tools/ig-item.sh)
         run: sh tools/test-ig-item.sh
+      - name: A withdrawal sent with the address alone waits for its link (tools/test-withdraw.php)
+        run: php tools/test-withdraw.php
       - name: Move live to this commit (OVH deploys live)
         id: promote
         env:

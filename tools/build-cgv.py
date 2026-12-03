@@ -35,7 +35,7 @@ PAGE = """<!doctype html>
 <meta name="description" content="Conditions générales de vente de l’abonnement à la version complète de Copius, avec leur traduction anglaise. Terms of sale of the Copius full-version subscription; the French text is the binding one.">
 <link rel="canonical" href="https://copius.fr/cgv/">
 <meta name="tdm-reservation" content="1">
-<link rel="icon" href="/icons/icon.svg" type="image/svg+xml">
+<link rel="icon" href="/icons/icon.svg?i=2" type="image/svg+xml">
 <link rel="icon" sizes="192x192" href="/icons/icon-192.png">
 <meta name="theme-color" content="#F7F6F1">
 <link rel="stylesheet" href="../css/page.css?v=@@V@@">

@@ -90,6 +90,11 @@ const PAY_TEXT = [
         'cack_notyou' => 'Ce n’est pas vous qui avez envoyé cette résiliation ? Écrivez-nous aussitôt à contact@copius.fr.',
         'wack_done' => 'Votre accès à la version complète est fermé et aucun paiement ne sera plus prélevé.',
         'wack_late' => 'Le délai de rétractation de cet abonnement a pris fin le {d} : votre demande ne peut donc pas valoir rétractation. Pour mettre fin à l’abonnement, utilisez la fonction « Résilier votre contrat » ({u}). Une question : contact@copius.fr.',
+        'wconf_subject' => 'Copius : confirmez votre rétractation',
+        'wconf_lead' => 'Nous avons bien reçu, le {at}, une rétractation envoyée avec cette adresse, sans la référence de l’abonnement :',
+        'wconf_ask' => 'Pour qu’elle s’applique, confirmez-la avec le bouton ci-dessous, au plus tard le {d}. Elle vaut à la date de sa réception, ci-dessus, et non à celle de la confirmation : votre accès à la version complète se ferme alors, et nous vous remboursons la totalité du prix payé au plus tard 14 jours après sa réception. Tant qu’elle n’est pas confirmée, rien ne change.',
+        'wconf_btn' => 'Confirmer la rétractation',
+        'wconf_notyou' => 'Ce n’est pas vous qui avez envoyé cette rétractation ? Ne faites rien : votre abonnement continue. Une question : contact@copius.fr.',
         'notice_subject' => 'Copius : votre abonnement annuel sera reconduit le {d}',
         'notice_box' => 'Date limite pour refuser la reconduction : {d}',
         'notice_text' => 'Votre abonnement annuel à la version complète de Copius (référence {r}) sera reconduit pour un an le {renew}, au prix de {a} ({vat}). Si vous ne souhaitez pas le reconduire, utilisez la fonction « Résilier votre contrat » au plus tard à la date limite ci-dessus, ce jour compris : {u}. Sans refus de votre part, votre carte sera débitée le {renew}.',
@@ -178,6 +183,11 @@ const PAY_TEXT = [
         'cack_notyou' => 'You did not send this cancellation? Write to contact@copius.fr at once.',
         'wack_done' => 'Your access to the full version is closed and no further payment will be taken.',
         'wack_late' => 'The withdrawal period for this subscription ended on {d}, so your request cannot count as a withdrawal. To end the subscription, use the “Cancel your contract” function ({u}). Any question: contact@copius.fr.',
+        'wconf_subject' => 'Copius: confirm your withdrawal',
+        'wconf_lead' => 'We received, on {at}, a withdrawal sent with this address, without the subscription reference:',
+        'wconf_ask' => 'For it to apply, confirm it with the button below by {d} at the latest. It counts from the date we received it, above, not from the confirmation: your access to the full version then closes, and we refund the full price paid within 14 days of its receipt. Until it is confirmed, nothing changes.',
+        'wconf_btn' => 'Confirm withdrawal',
+        'wconf_notyou' => 'You did not send this withdrawal? Do nothing: your subscription carries on. Any question: contact@copius.fr.',
         'notice_subject' => 'Copius: your yearly subscription renews on {d}',
         'notice_box' => 'Deadline to refuse the renewal: {d}',
         'notice_text' => 'Your yearly subscription to the full version of Copius (reference {r}) will renew for one year on {renew}, at {a} ({vat}). If you do not want it renewed, use the “Cancel your contract” function by the deadline above, that day included: {u}. Unless you refuse, your card will be charged on {renew}.',
@@ -350,6 +360,19 @@ function pay_mail(array $row): ?array {
         $b[] = ['p', $f('wack_done')];
         if ((int)$p['refund'] > 0) $b[] = ['p', $f('refund', ['{a}' => $money((int)$p['refund']),
             '{d}' => fmt_date(add_days(date('Y-m-d', (int)$p['at']), 14), $lang)])];
+        break;
+    case 'withdraw_confirm':
+        /* The acknowledgement (CGV 7.2) of a withdrawal matched by this address
+           alone, and the link that applies it. The link is made here from the
+           server's key, never stored in the outbox. */
+        $subject = $t['wconf_subject'];
+        $b[] = ['p', $t['hello']];
+        $b[] = ['p', $f('wconf_lead', ['{at}' => fmt_at((int)$p['at'], $lang)])];
+        $name = trim(preg_replace('/\s+/u', ' ', (string)$p['name']));   // typed by anyone: one line inside the box
+        $b[] = ['box', [$f('wack_text', ['{r}' => $p['ref']]), $t['name_declared'] . colon($lang) . $name, $t['email'] . colon($lang) . $row['to_addr']]];
+        $b[] = ['p', $f('wconf_ask', ['{d}' => fmt_at((int)$p['until'], $lang)])];
+        $b[] = ['btn', $t['wconf_btn'], "$o/renoncer/#w=" . wconfirm_token((string)$GLOBALS['KEY'], (int)$p['id'], (int)$p['at']) . "&l=$lang"];
+        $b[] = ['p', $f('wconf_notyou')];
         break;
     case 'trial_end':
         $d = fmt_date((string)$p['end'], $lang);

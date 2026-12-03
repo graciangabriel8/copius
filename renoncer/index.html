@@ -10,9 +10,9 @@
 <link rel="icon" href="/icons/icon.svg?i=2" type="image/svg+xml">
 <link rel="icon" sizes="192x192" href="/icons/icon-192.png?i=2">
 <meta name="theme-color" content="#F7F6F1">
-<link rel="stylesheet" href="../css/page.css?v=281">
-<script src="../js/smooth.js?v=281" defer></script>
-<link rel="stylesheet" href="../css/pay.css?v=281">
+<link rel="stylesheet" href="../css/page.css?v=282">
+<script src="../js/smooth.js?v=282" defer></script>
+<link rel="stylesheet" href="../css/pay.css?v=282">
 </head>
 <body>
 <header>
@@ -34,12 +34,18 @@
     <span class="hint"><span lang="fr">L’accusé de réception y est envoyé aussitôt.</span><span lang="en">The acknowledgement is sent there at once.</span></span></div>
   <div class="field"><label for="ref"><span lang="fr">Référence de l’abonnement (facultative)</span><span lang="en">Subscription reference (optional)</span></label>
     <input type="text" id="ref" maxlength="64" spellcheck="false" autocapitalize="off" autocomplete="off">
-    <span class="hint"><span lang="fr">Sans elle, l’adresse e-mail suffit à retrouver l’abonnement. Elle figure dans l’e-mail qui a confirmé votre abonnement&nbsp;; le lien «&nbsp;Renoncer au contrat ici&nbsp;» de cet e-mail la remplit pour vous.</span><span lang="en">Without it, the email address is enough to find the subscription. It is in the email that confirmed your subscription; the “Withdraw from contract here” link in that email fills it in for you.</span></span></div>
+    <span class="hint"><span lang="fr">Sans elle, l’adresse e-mail suffit à retrouver l’abonnement&nbsp;; si vous n’êtes pas connecté avec cette adresse, vous confirmez alors la rétractation par un lien que nous y envoyons. Elle figure dans l’e-mail qui a confirmé votre abonnement&nbsp;; le lien «&nbsp;Renoncer au contrat ici&nbsp;» de cet e-mail la remplit pour vous.</span><span lang="en">Without it, the email address is enough to find the subscription; unless you are signed in with that address, you then confirm the withdrawal through a link we send there. It is in the email that confirmed your subscription; the “Withdraw from contract here” link in that email fills it in for you.</span></span></div>
   <button type="submit" class="cx" id="send"><span lang="fr">Confirmer la rétractation</span><span lang="en">Confirm withdrawal</span></button>
   <p class="hint"><span lang="fr">Ces données servent à traiter votre demande&nbsp;: <a href="../confidentialite/">confidentialité</a>.</span><span lang="en">This data is used to handle your request: <a href="../confidentialite/">privacy</a>.</span></p>
   <p class="msg" id="msg" role="status"></p>
   <p class="fine"><span lang="fr">Vous pouvez aussi envoyer le formulaire de rétractation qui figure à la fin des <a href="../cgv/">conditions générales de vente</a>, ou toute autre déclaration claire, à contact@copius.fr ou par courrier à Gabriel Gracian-Leroudier, 21 rue des Docteurs Charcot, 42100 Saint-Étienne.</span><span lang="en">You can also send the withdrawal form at the end of the <a href="../cgv/">terms of sale</a>, or any other clear statement, to contact@copius.fr or by post to Gabriel Gracian-Leroudier, 21 rue des Docteurs Charcot, 42100 Saint-Étienne, France.</span></p>
 </form>
+
+<div id="confirm" class="step" hidden>
+  <p class="lede"><span lang="fr">Confirmez ici la rétractation envoyée avec votre adresse e-mail. Elle vaut à la date où nous l’avons reçue.</span><span lang="en">Confirm here the withdrawal sent with your email address. It counts from the date we received it.</span></p>
+  <button type="button" class="cx" id="confirmSend"><span lang="fr">Confirmer la rétractation</span><span lang="en">Confirm withdrawal</span></button>
+  <p class="msg" id="cmsg" role="status"></p>
+</div>
 
 <div id="done" class="step" hidden role="status">
   <p class="lede" id="doneText" tabindex="-1"></p>
@@ -67,12 +73,18 @@
       ref: "La référence compte 32 caractères, chiffres et lettres de a à f\u00A0: copiez-la depuis l’e-mail de confirmation, ou laissez le champ vide.",
       many: "Trop d’essais depuis cette connexion. Réessayez dans un quart d’heure.",
       fail: "La demande n’a pas pu partir. Réessayez dans un instant, ou écrivez à contact@copius.fr.",
-      done: "Votre rétractation est enregistrée, le {at}. Un accusé de réception part à {e}\u00A0: il reprend votre déclaration et vous dit la suite. Rien reçu d’ici une heure\u202F? Regardez vos courriers indésirables, puis écrivez à contact@copius.fr." },
+      done: "Votre rétractation est enregistrée, le {at}. Un accusé de réception part à {e}\u00A0: il reprend votre déclaration et vous dit la suite. Rien reçu d’ici une heure\u202F? Regardez vos courriers indésirables, puis écrivez à contact@copius.fr.",
+      confirmed: "Votre rétractation, reçue le {at}, est confirmée. Un accusé de réception part à l’adresse de l’abonnement\u00A0: il vous dit la suite.",
+      expired: "Ce lien a expiré, et la rétractation n’a pas été appliquée. Votre déclaration reste enregistrée à la date de sa réception, le {at}\u00A0: nous revenons vers vous par e-mail.",
+      bad: "Ce lien n’est pas valable. Ouvrez-le en entier depuis l’e-mail, ou écrivez à contact@copius.fr." },
     en: { fields: "Fill in the name and the email address.", wait: "Sending…",
       ref: "The reference has 32 characters, digits and letters a to f: copy it from the confirmation email, or leave the field empty.",
       many: "Too many tries from this connection. Try again in a quarter of an hour.",
       fail: "The request could not be sent. Try again in a moment, or write to contact@copius.fr.",
-      done: "Your withdrawal is recorded, on {at}. An acknowledgement is on its way to {e}: it repeats your statement and tells you what follows. Nothing within an hour? Check your spam folder, then write to contact@copius.fr." }
+      done: "Your withdrawal is recorded, on {at}. An acknowledgement is on its way to {e}: it repeats your statement and tells you what follows. Nothing within an hour? Check your spam folder, then write to contact@copius.fr.",
+      confirmed: "Your withdrawal, received on {at}, is confirmed. An acknowledgement is on its way to the subscription’s address: it tells you what follows.",
+      expired: "This link has expired, and the withdrawal was not applied. Your statement stays on record at the date it was received, {at}: we will get back to you by email.",
+      bad: "This link is not valid. Open it whole from the email, or write to contact@copius.fr." }
   };
   var root = document.documentElement, $ = function (id) { return document.getElementById(id); };
   var L = function () { return M[root.lang] || M.fr; };
@@ -84,7 +96,35 @@
   };
   var pre = /^#r=([0-9a-f]{32})$/.exec(location.hash);
   if (pre) $("ref").value = pre[1];
-  if (location.hash && history.replaceState) history.replaceState(null, "", location.pathname + location.search);
+  /* The link mailed for a withdrawal sent with the address alone: a button
+     sends it (api/withdraw-confirm.php), so merely opening the link does nothing. */
+  var conf = /^#w=([1-9][0-9]{0,9}\.[0-9a-f]{64})(?:&l=(fr|en))?$/.exec(location.hash);
+  /* The link's token stays in the address until the server has decided it
+     (200 or 410), so a reload after a failed send can try again. */
+  var unhash = function () { if (location.hash && history.replaceState) history.replaceState(null, "", location.pathname + location.search); };
+  if (!conf) unhash();
+  var finish = function (text) {
+    $("doneText").textContent = text;
+    $("fill").hidden = true; $("confirm").hidden = true; $("done").hidden = false; window.scrollTo(0, 0); $("doneText").focus();
+  };
+  if (conf) {
+    if (conf[2]) root.lang = conf[2];
+    $("fill").hidden = true; $("confirm").hidden = false;
+    $("confirmSend").addEventListener("click", function () {
+      var t = L(), msg = $("cmsg"), btn = $("confirmSend");
+      msg.className = "msg"; btn.disabled = true; msg.textContent = t.wait;
+      fetch("/api/withdraw-confirm.php", { method: "POST", credentials: "same-origin", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ t: conf[1] }) })
+        .then(function (r) { return r.json().catch(function () { return {}; }).then(function (j) { return [r.status, j]; }); },
+              function () { return [0, {}]; })
+        .then(function (a) {
+          var at = fmt(a[1].at ? new Date(a[1].at * 1000) : new Date());
+          if (a[0] === 200) { unhash(); finish(t.confirmed.replace("{at}", at)); return; }
+          if (a[0] === 410) { unhash(); finish(t.expired.replace("{at}", at)); return; }
+          btn.disabled = a[0] === 404; msg.className = "msg err";
+          msg.textContent = a[0] === 404 ? t.bad : a[0] === 429 ? t.many : t.fail;
+        });
+    });
+  }
   if (/(?:^|;\s*)__Host-copius_full=1(?:;|$)/.test(document.cookie)) {
     fetch("/api/me.php", { credentials: "same-origin" }).then(function (r) { return r.ok ? r.json() : {}; })
       .then(function (j) { if (j.email && !$("email").value) $("email").value = j.email; }, function () {});
@@ -107,10 +147,7 @@
       .then(function (r) { return r.json().catch(function () { return {}; }).then(function (j) { return [r.status, j]; }); },
             function () { return [0, {}]; })
       .then(function (a) {
-        if (a[0] === 200) {
-          $("doneText").textContent = t.done.replace("{at}", fmt(a[1].at ? new Date(a[1].at * 1000) : new Date())).replace("{e}", d.email);
-          $("fill").hidden = true; $("done").hidden = false; window.scrollTo(0, 0); $("doneText").focus(); return;
-        }
+        if (a[0] === 200) { finish(t.done.replace("{at}", fmt(a[1].at ? new Date(a[1].at * 1000) : new Date())).replace("{e}", d.email)); return; }
         btn.disabled = false; msg.className = "msg err"; msg.textContent = a[0] === 429 ? t.many : t.fail;
       });
   });

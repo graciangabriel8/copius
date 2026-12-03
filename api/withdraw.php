@@ -1,9 +1,13 @@
 <?php
 /* POST {name, email, ref?, lang}: « Renoncer au contrat ici » (DESIGN-PAYMENT.md
-   section 7, CGV article 7). Recorded first; within the 14 days access closes
-   at once (withdrawn_at), then the subscription ends and every payment is
-   refunded in full. The acknowledgement goes to the typed address (one that
-   matched nothing gets a short one, at most three a day). */
+   section 7, CGV article 7). Recorded first, its time of receipt the one that
+   counts. Within the 14 days, sent with the subscription's reference or by a
+   reader signed in with its address, access closes at once (withdrawn_at), then
+   the subscription ends and every payment is refunded in full. Matched by the
+   address alone, it waits for the link mailed to that address
+   (withdraw_route(), withdraw-confirm.php). The answer is the same whatever
+   happens; the acknowledgement goes to the typed address (one that matched
+   nothing gets a short one, at most three a day). */
 declare(strict_types=1);
 require __DIR__ . '/_lib.php';
 require __DIR__ . '/_mail.php';
@@ -31,22 +35,21 @@ hit($per);
 
 $sub = match_sub($ref, $addr, 'withdrawal');
 $late = $sub && today() > withdraw_deadline((string)($sub['started'] ?? today()));
+/* A reference that matched proves it with the address; without one, a session
+   signed in with the subscription's address does. Read whatever matched, so a
+   refreshed cookie never tells a match from none. */
+$s = current_session();
+$cgv = $sub ? (string)(q('SELECT cgv_version FROM orders WHERE id = ?', [(string)$sub['order_id']])->fetchColumn() ?: '') : '';
+$route = withdraw_route($sub, $late, $ref !== '', $s === null ? null : (string)$s['email'], $cgv);
 $at = now();
-$id = tx(function () use ($at, $name, $addr, $ref, $lang, $sub, $late) {
-    /* What this withdrawal refunds: every payment, less what was refunded before. */
-    $left = 0;
-    if ($sub && !$late) {
-        foreach (q('SELECT invoice, amount FROM payments WHERE subscription = ?', [$sub['id']])->fetchAll() as $p) {
-            $left += max(0, (int)$p['amount'] - refunded((string)$p['invoice']));
-        }
-        q('UPDATE subscriptions SET withdrawn_at = ? WHERE id = ? AND withdrawn_at IS NULL', [$at, $sub['id']]);
-    }
+$id = tx(function () use ($at, $name, $addr, $ref, $lang, $sub, $route) {
+    $left = $route === 'received' ? close_access((string)$sub['id'], $at) : 0;
     q('INSERT INTO withdrawals (received_at, name, email, ref, lang, subscription, outcome, refund_cents) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
-      [$at, $name, $addr, $ref, $lang, $sub['id'] ?? null, !$sub ? 'no_match' : ($late ? 'out_of_time' : 'received'), $left]);
+      [$at, $name, $addr, $ref, $lang, $sub['id'] ?? null, $route, $left]);
     return (int)db()->lastInsertId();
 });
 /* Its first payment not recorded yet, the refund below cannot see it. */
-if ($sub && !$late && $sub['started'] === null) alert('nostart:' . $id, "Withdrawal #$id for {$sub['id']} came before its first payment was recorded: check that the payment is refunded.");
+if ($route === 'received' && $sub['started'] === null) alert('nostart:' . $id, "Withdrawal #$id for {$sub['id']} came before its first payment was recorded: check that the payment is refunded.");
 json_out(200, ['ok' => true, 'at' => $at]);
 ignore_user_abort(true);
 if (function_exists('fastcgi_finish_request')) fastcgi_finish_request();

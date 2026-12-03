@@ -26,6 +26,8 @@ const WITHDRAW_DAYS = 14;      // CGV 7.1
 const OUTBOX_TRIES = 24;       // one a run, hourly: a day, then the hourly job reports it through OVH
 const STRIPE_TRIES = 24;
 const NOMATCH_ACKS = 3;        // acknowledgements a day to an address that matched nothing
+const WCONFIRM_LIFE = 7 * 86400;   // a withdrawal's confirmation link works this long after the declaration
+const WCONFIRM_CGV = '2026-12-03'; // the first CGV version whose 7.2 has that link: older orders keep receipt-applies (their 7.3)
 
 /* ---------- Stripe ---------- */
 
@@ -444,8 +446,70 @@ function refund_cancellation(int $id): void {
 
 /* ---------- withdrawal (section 7) ---------- */
 
+/* What a withdrawal form becomes on receipt (its outcome). It is applied at
+   once only when the sender showed the subscription is theirs: its reference
+   typed (matched with the address), or signed in with its address. Matched by
+   the address alone, anyone who knows the address could have sent it: it is
+   recorded now, at the date that counts (L221-21), and applied only when the
+   link mailed to that address is used. Out of time, nothing is applied either
+   way: it is acknowledged as such. $sub is what matched (null for nothing),
+   $session the signed-in account's address (null when signed out), $cgv the
+   CGV version its order accepted: one older than WCONFIRM_CGV promised the
+   withdrawal applies on receipt, so it does, as before ('' when unknown). */
+function withdraw_route(?array $sub, bool $late, bool $ref, ?string $session, string $cgv): string {
+    if ($sub === null) return 'no_match';
+    if ($late) return 'out_of_time';
+    if (strcmp($cgv, WCONFIRM_CGV) < 0) return 'received';
+    return $ref || ($session !== null && $session === (string)$sub['email']) ? 'received' : 'unconfirmed';
+}
+
+/* The confirmation link's token: the declaration's id and an HMAC, with the
+   server's key, of that id and its time of receipt (so a reused id never
+   inherits an old link). Nothing is stored: the link is single-use because the
+   declaration leaves « unconfirmed » when it is used, and it expires
+   WCONFIRM_LIFE after the declaration. */
+function wconfirm_sig(string $key, int $id, int $at): string {
+    return hash_hmac('sha256', "withdraw-confirm:$id:$at", $key);
+}
+function wconfirm_token(string $key, int $id, int $at): string { return $id . '.' . wconfirm_sig($key, $id, $at); }
+
+/* A token against its declaration's row (null when there is none): 'ok',
+   'bad' (malformed, forged, or another declaration's), 'used' (applied or
+   decided already: nothing happens twice) or 'expired'. */
+function wconfirm_check(string $key, string $token, ?array $w, int $now): string {
+    if (!$w || !preg_match('/^([1-9][0-9]{0,9})\.([0-9a-f]{64})$/', $token, $m) || (int)$m[1] !== (int)$w['id'] ||
+        !hash_equals(wconfirm_sig($key, (int)$w['id'], (int)$w['received_at']), $m[2])) return 'bad';
+    if ($w['outcome'] !== 'unconfirmed') return 'used';
+    return $now > (int)$w['received_at'] + WCONFIRM_LIFE ? 'expired' : 'ok';
+}
+
+/* Close a subscription's access for a withdrawal (withdrawn_at) and return
+   what it will refund: every payment, less what was refunded before. Inside
+   the caller's transaction. */
+function close_access(string $sid, int $at): int {
+    $left = 0;
+    foreach (q('SELECT invoice, amount FROM payments WHERE subscription = ?', [$sid])->fetchAll() as $p) {
+        $left += max(0, (int)$p['amount'] - refunded((string)$p['invoice']));
+    }
+    q('UPDATE subscriptions SET withdrawn_at = ? WHERE id = ? AND withdrawn_at IS NULL', [$at, $sid]);
+    return $left;
+}
+
+/* The link of an unconfirmed withdrawal was used: it becomes « received »,
+   to be applied as one sent with its reference, its date still the one it was
+   received. Only the request that moves it out of « unconfirmed » does
+   anything (the UPDATE's own condition), so a second click, or two at once,
+   apply it once. True when this call applied it. Inside a transaction. */
+function confirm_withdrawal(array $w): bool {
+    if (q("UPDATE withdrawals SET outcome = 'received', acked = 0 WHERE id = ? AND outcome = 'unconfirmed'", [$w['id']])->rowCount() !== 1) return false;
+    // received_at stays the withdrawal's legal date (L221-21); the subscription's withdrawn_at is the moment access closed: now.
+    q('UPDATE withdrawals SET refund_cents = ? WHERE id = ?', [close_access((string)$w['subscription'], now()), $w['id']]);
+    return true;
+}
+
 /* Apply a recorded withdrawal: end the subscription now and refund every
-   payment in full. Access closed already, when it was recorded (withdrawn_at).
+   payment in full. Access closed already, when it was recorded or confirmed
+   (withdrawn_at).
    Safe to run again. */
 function apply_withdrawal(int $id): void {
     $w = row('withdrawals', $id);
@@ -521,12 +585,41 @@ function finish_cancellation(int $id): void {
     }
 }
 
-/* The same for a withdrawal. */
+/* The same for a withdrawal, one run at a time per subscription: the endpoint
+   that recorded or confirmed it and the hourly job can reach the same row at
+   once (a confirmed one was received days before), and two runs would end it
+   at Stripe twice. A run that finds it taken leaves it to that one, and the
+   job comes back an hour later. The lock is the connection's: MySQL frees it
+   when the run ends or dies. */
 function finish_withdrawal(int $id): void {
+    $w = row('withdrawals', $id);   // locked per subscription: two withdrawals of one are never applied at Stripe at once
+    $lock = 'copius:withdrawal:' . ($w && $w['subscription'] !== null ? 's:' . $w['subscription'] : 'w:' . $id);
+    /* A database that refuses GET_LOCK would stop every withdrawal, refunds included, with only a log line: say so. */
+    try { $got = (int)q('SELECT GET_LOCK(?, 0)', [$lock])->fetchColumn(); }
+    catch (Throwable $e) { alert('wlock:' . today(), "Withdrawals cannot finish: the database refused GET_LOCK (" . describe($e) . "). Refunds are waiting: check api/_pay.php finish_withdrawal()."); throw $e; }
+    if ($got !== 1) return;
+    try { finish_withdrawal_locked($id); }
+    finally { q('SELECT RELEASE_LOCK(?)', [$lock]); }
+}
+
+function finish_withdrawal_locked(int $id): void {
     apply_withdrawal($id);
     $w = row('withdrawals', $id);
     if ($w['acked']) return;
     $sub = $w['subscription'] ? row('subscriptions', $w['subscription']) : null;
+    /* Matched by its address alone: the acknowledgement is the link that
+       applies it, sent to that address (withdraw-confirm.php); once used, the
+       withdrawal comes back here as « received », not acked yet. */
+    if ($w['outcome'] === 'unconfirmed') {
+        $until = (int)$w['received_at'] + WCONFIRM_LIFE;
+        queue('withdraw_confirm', 'wconf:' . $id, (string)$w['email'], (string)$w['lang'], (string)$sub['order_id'],
+            ['id' => $id, 'at' => (int)$w['received_at'], 'until' => $until, 'ref' => (string)$sub['order_id'], 'name' => (string)$w['name']]);
+        q('UPDATE withdrawals SET acked = 1 WHERE id = ?', [$id]);
+        alert('wconfirm:' . $sub['id'] . ':' . today(), "Withdrawal #$id for {$sub['id']} ({$w['email']}) came with the address alone: nothing is applied until " .
+            'the link mailed to that address is used, by ' . date('Y-m-d H:i', $until) . '. If it never is and the customer says the statement was theirs, ' .
+            'it counts from ' . date('Y-m-d H:i', (int)$w['received_at']) . ' (L221-21): apply it by hand.');
+        return;
+    }
     if ($sub || nomatch_ack_ok((string)$w['email'])) {
         $p = ['ref' => $sub ? (string)$sub['order_id'] : (string)$w['ref'], 'quote' => (string)$w['ref'] !== '', 'at' => (int)$w['received_at'], 'matched' => (bool)$sub, 'name' => (string)$w['name']];
         if ($sub) $p += ['outcome' => $w['outcome'], 'refund' => (int)$w['refund_cents'],
@@ -536,8 +629,11 @@ function finish_withdrawal(int $id): void {
     q('UPDATE withdrawals SET acked = 1 WHERE id = ?', [$id]);
     if (!$sub) alert('nomatch:w' . $id, "Withdrawal #$id from {$w['email']} (" . ($w['ref'] === '' ? 'no reference' : "reference {$w['ref']}") . ") matched no subscription: a clear statement of withdrawal still counts (L221-21), so check whether it is a customer's.");
     if ($sub && $w['outcome'] === 'out_of_time') alert('late:' . $id, "Withdrawal #$id for {$sub['id']} came after the deadline (" . withdraw_deadline((string)($sub['started'] ?? paris_date((int)$w['received_at']))) . '): acknowledged as out of time.');
-    if ($sub && $w['outcome'] !== 'out_of_time' && q("SELECT COUNT(*) FROM withdrawals WHERE email = ? AND id < ? AND subscription IS NOT NULL
-            AND outcome <> 'out_of_time' AND received_at > ?", [$w['email'], $id, now() - 365 * 86400])->fetchColumn() > 0) {
+    /* Another subscription's withdrawal that applied: a second declaration on
+       this same subscription is no loop, and one never applied (unconfirmed,
+       out of time, matching nothing) is no withdrawal. */
+    if ($sub && $w['outcome'] !== 'out_of_time' && q("SELECT COUNT(*) FROM withdrawals WHERE email = ? AND id <> ? AND subscription IS NOT NULL AND subscription <> ?
+            AND outcome NOT IN ('out_of_time', 'unconfirmed', 'no_match') AND received_at > ?", [$w['email'], $id, $w['subscription'], now() - 365 * 86400])->fetchColumn() > 0) {
         alert('repeat:' . $id, "{$w['email']} withdrew again within a year (withdrawal #$id): subscribe, use, withdraw may be a loop.");
     }
 }
