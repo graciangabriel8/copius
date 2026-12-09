@@ -80,10 +80,10 @@ jobs:
               sys.exit("no reel with id " + want + " in social/reels.json")
           left = sum(1 for r in rs if r["date"] > d and not r.get("byhand"))
           h = hit[0] if hit else {}
-          print(h.get("file", "-"), h.get("id", "-"), h.get("cover", "-"), left)
+          print(h.get("file", "-"), h.get("id", "-"), h.get("cover", "-"), left, h.get("bytes", "-"), h.get("cover_bytes", "-"))
           PY
           )"
-          read -r FILE ID COVER LEFT <<< "$OUT"
+          read -r FILE ID COVER LEFT EXT_BYTES EXT_COVER_BYTES <<< "$OUT"
           echo "day $DATE: ${FILE} (${ID}, cover ${COVER}); $LEFT reel(s) scheduled after it"
           if [ "$LEFT" -lt 3 ]; then
             echo "::warning::only $LEFT reel(s) scheduled after $DATE — render more and add them to social/reels.json"
@@ -91,18 +91,29 @@ jobs:
           if [ "$FILE" = "-" ]; then
             echo "::notice::no reel scheduled on $DATE"; exit 0
           fi
-          test -f "$FILE" || { echo "::error::$FILE is scheduled on $DATE but is not in the repository"; exit 1; }
+          # A reel hosted on nokime.fr (copius.fr's deploy was stuck from 3 Dec 2026) names its
+          # full address in "file" and "cover", with their sizes in "bytes" and "cover_bytes".
+          ext() { case "$1" in https://nokime.fr/*) return 0 ;; https://*|http://*) echo "::error::$1: only https://nokime.fr/ may host a reel"; exit 1 ;; *) return 1 ;; esac; }
+          if ext "$FILE"; then
+            case "$EXT_BYTES" in ''|-|*[!0-9]*) echo "::error::$ID is hosted at $FILE but has no \"bytes\""; exit 1 ;; esac
+          else
+            test -f "$FILE" || { echo "::error::$FILE is scheduled on $DATE but is not in the repository"; exit 1; }
+          fi
           if [ "$COVER" != "-" ]; then
-            test -f "$COVER" || { echo "::error::cover $COVER is scheduled on $DATE but is not in the repository"; exit 1; }
+            if ext "$COVER"; then
+              case "$EXT_COVER_BYTES" in ''|-|*[!0-9]*) echo "::error::$ID's cover is hosted at $COVER but has no \"cover_bytes\""; exit 1 ;; esac
+            else
+              test -f "$COVER" || { echo "::error::cover $COVER is scheduled on $DATE but is not in the repository"; exit 1; }
+            fi
           fi
           python3 tools/reel-caption.py "$ID" >/dev/null           # fails now, not after the wait
           {
             echo "file=$FILE"
             echo "id=$ID"
-            echo "bytes=$(wc -c < "$FILE" | tr -d ' ')"
+            if ext "$FILE"; then echo "bytes=$EXT_BYTES"; else echo "bytes=$(wc -c < "$FILE" | tr -d ' ')"; fi
             if [ "$COVER" != "-" ]; then
               echo "cover=$COVER"
-              echo "cover_bytes=$(wc -c < "$COVER" | tr -d ' ')"
+              if ext "$COVER"; then echo "cover_bytes=$EXT_COVER_BYTES"; else echo "cover_bytes=$(wc -c < "$COVER" | tr -d ' ')"; fi
             fi
           } >> "$GITHUB_OUTPUT"
 
@@ -147,7 +158,7 @@ jobs:
           set -euo pipefail
           : "${IG_USER_ID:?set the IG_USER_ID repository secret}"
           : "${IG_ACCESS_TOKEN:?set the IG_ACCESS_TOKEN repository secret}"
-          URL="https://copius.fr/$FILE"
+          case "$FILE" in https://*) URL="$FILE" ;; *) URL="https://copius.fr/$FILE" ;; esac
           CAPTION="$(python3 tools/reel-caption.py "$ID")"
           test -n "$CAPTION" || { echo "::error::empty caption for $ID"; exit 1; }
 
@@ -168,8 +179,9 @@ jobs:
           if [ -n "$COVER" ]; then
             # The grid shows it cropped to its middle 3:4; the reel's own frames
             # are the fallback when a day has no cover.
-            live "https://copius.fr/$COVER" image/jpeg "$COVER_BYTES"
-            COVER_ARG=(--data-urlencode "cover_url=https://copius.fr/$COVER")
+            case "$COVER" in https://*) COVER_URL="$COVER" ;; *) COVER_URL="https://copius.fr/$COVER" ;; esac
+            live "$COVER_URL" image/jpeg "$COVER_BYTES"
+            COVER_ARG=(--data-urlencode "cover_url=$COVER_URL")
           fi
 
           # 1. is this reel already up, or has a reel gone out today? A manual run
