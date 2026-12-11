@@ -72,9 +72,10 @@
     "walnut fresh-walnut green-walnut grenoble-walnut perigord-walnut walnut-oil huile-noix-perigord pickled-walnut " +
     "pistachio antep-pistachio bronte-pistachio pistachio-paste cashew pecan brazil-nut macadamia " +
     "almond-oil hazelnut-oil macadamia-oil pistachio-oil orgeat-syrup dukkah " +
-    "praline-paste gianduja marzipan");
+    "praline-paste gianduja marzipan saucisson-de-lyon-a-cuire");
   var PEANUT = set("peanut peanut-oil");
-  var SESAME = set("sesame black-sesame black-sesame-paste chinese-sesame-paste tahini sesame-oil zaatar dukkah rayu ssamjang shichimi-togarashi");
+  var SESAME = set("sesame black-sesame black-sesame-paste chinese-sesame-paste tahini sesame-oil zaatar dukkah rayu ssamjang shichimi-togarashi " +
+    "hoisin-sauce shacha-sauce");
   var ALLERGENS = [["treeNuts", TREE_NUTS], ["peanut", PEANUT], ["sesame", SESAME]];
 
   /* "crunch" (a crumble, a powder, a nougatine) and "acid" (a pickle) are roles
