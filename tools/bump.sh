@@ -6,11 +6,13 @@
 #   sh tools/bump.sh
 set -e
 cd "$(dirname "$0")/.."
+# osascript on a Mac; node elsewhere (the quarterly price job runs this on GitHub's Linux runner).
+if command -v osascript >/dev/null 2>&1; then JS="osascript -l JavaScript"; else JS=node; fi
 # The public data first: js/free.js (the free version and the locked teaser) and
 # the unpublished js/_premium.js, from tools/sources.txt. It refuses to write when
 # a free id is missing from the data, and set -e then stops the bump before any
 # version moves.
-osascript -l JavaScript tools/build-free.js
+$JS tools/build-free.js
 python3 - <<'PY'
 import pathlib, re
 p = pathlib.Path("atlas.html"); t = p.read_text()
@@ -29,10 +31,11 @@ python3 tools/build-sw.py
 # has to be rewritten whenever the data moves. It refuses to write on a bad id,
 # a missing language or a pairing to an ingredient that does not exist, which
 # stops any of those reaching a built page.
-osascript -l JavaScript tools/dump-dishes.js
+$JS tools/dump-dishes.js
 # The share card carries the counts. It drifted to 1 857 ingredients against a
 # real 1 835 because it was a hand-made jpg with nothing pointing at the data.
-python3 tools/build-og.py
+# It needs macOS's qlmanage: elsewhere the card is left as it is, and tools/check.py still compares it.
+if command -v qlmanage >/dev/null 2>&1; then python3 tools/build-og.py; fi
 # The public pages come from the same free list: rebuilt here, so moving an id to
 # the full version can never leave its whole page online, and their ?v= follows.
 python3 tools/build-pages.py

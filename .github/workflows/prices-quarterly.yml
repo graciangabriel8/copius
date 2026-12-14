@@ -1,0 +1,156 @@
+# Once a quarter, tools/price-update.py moves each entry's « Prix courant » range with the INSEE consumer price index
+# of its family (tools/prices.json). Nothing goes online by itself:
+#   1. propose (5 January, April, July, October): a dry run; when ranges move, an issue lists them, and any older
+#      proposal still open is closed (an older month never undoes a newer one; the tool refuses it too).
+#   2. publish: the repository owner comments exactly "publish" on that issue. The run applies the same INSEE month to
+#      main as it stands then (so it never conflicts with work done meanwhile), rebuilds the pages, passes
+#      tools/check.py, pushes to main and starts deploy.yml (a push from this token starts no workflow).
+#      Closing the issue instead leaves the site as it is.
+# A quarter with no move opens nothing. A failed run says so in an issue or on the issue it serves.
+# Propose by hand: gh workflow run prices-quarterly.yml
+name: Quarterly prices
+on:
+  schedule:
+    - cron: "0 7 5 1,4,7,10 *"   # 07:00 UTC on the 5th; INSEE's newest index is then the month before last
+  workflow_dispatch:
+  issue_comment:
+    types: [created]
+permissions: {}
+env:
+  TITLE: "Prices to the INSEE index of "   # also written out in publish's `if` (no env there): change both
+jobs:
+  propose:
+    if: github.event_name != 'issue_comment'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    concurrency:
+      group: prices-propose
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      issues: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Dry run against INSEE's newest month
+        id: move
+        run: |
+          set +e
+          python3 tools/price-update.py --dry-run --report "$RUNNER_TEMP/prices.md"
+          code=$?
+          set -e
+          if [ "$code" = 3 ]; then echo "no range moved 5 % or more this quarter"; exit 0; fi
+          if [ "$code" != 0 ]; then exit "$code"; fi
+          echo "month=$(sed -n '1s/^# Prices, //p' "$RUNNER_TEMP/prices.md")" >> "$GITHUB_OUTPUT"
+      - name: Open the proposal, close older ones
+        if: steps.move.outputs.month
+        env:
+          MONTH: ${{ steps.move.outputs.month }}
+        run: |
+          open=$(gh issue list --state open --author app/github-actions --limit 50 --json number,title \
+                 --jq ".[] | select(.title | startswith(\"$TITLE\")) | \"\(.number) \(.title)\"")
+          if printf '%s\n' "$open" | grep -qx "[0-9]* $TITLE$MONTH"; then echo "an open issue already proposes $MONTH"; exit 0; fi
+          printf '%s\n' "$open" | while read -r n rest; do
+            [ -n "$n" ] || continue
+            gh issue close "$n" --comment "Replaced by the proposal for $MONTH."
+          done
+          { echo "Comment **publish** (that word alone) on this issue to put these ranges on copius.fr. Close it to leave the site as it is."; echo
+            cat "$RUNNER_TEMP/prices.md"; } > "$RUNNER_TEMP/body.md"
+          gh issue create --title "$TITLE$MONTH" --body-file "$RUNNER_TEMP/body.md"
+      - name: Say the run failed
+        if: failure()
+        run: |
+          gh issue create --title "Quarterly prices: the run failed" --body "Nothing changed on the site. Log: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID — run it again with: gh workflow run prices-quarterly.yml"
+
+  publish:
+    # The owner's comment on an open issue this workflow opened; the step below then wants the word "publish" alone.
+    if: >-
+      github.event_name == 'issue_comment' && !github.event.issue.pull_request &&
+      github.event.issue.state == 'open' &&
+      github.event.issue.user.login == 'github-actions[bot]' &&
+      startsWith(github.event.issue.title, 'Prices to the INSEE index of ') &&
+      github.event.comment.user.login == github.repository_owner &&
+      contains(github.event.comment.body, 'publish')
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    concurrency:
+      group: prices-publish
+      cancel-in-progress: false
+    permissions:
+      contents: write   # push the moved ranges to main
+      issues: write     # answer on the issue
+      actions: write    # start deploy.yml
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      ISSUE: ${{ github.event.issue.number }}
+      ISSUE_TITLE: ${{ github.event.issue.title }}
+      COMMENT: ${{ github.event.comment.body }}
+    steps:
+      - name: Only the word publish
+        id: gate
+        run: |
+          word=$(printf '%s' "$COMMENT" | tr -d '[:space:].!' | tr '[:upper:]' '[:lower:]')
+          if [ "$word" = publish ]; then echo "ok=true" >> "$GITHUB_OUTPUT"; else echo "not a publish comment"; fi
+      - uses: actions/checkout@v4
+        if: steps.gate.outputs.ok
+        with:
+          ref: main
+      - name: Fetch live (tools/check.py compares css/ and js/ with it)
+        if: steps.gate.outputs.ok
+        run: git fetch --depth=2 --no-tags origin live:refs/remotes/origin/live
+      - name: Move the ranges to the proposal's month
+        if: steps.gate.outputs.ok
+        id: move
+        run: |
+          month=${ISSUE_TITLE#"$TITLE"}
+          case "$month" in [0-9][0-9][0-9][0-9]-[0-9][0-9]) ;; *) echo "::error::no month in the issue title"; exit 1;; esac
+          set +e
+          python3 tools/price-update.py --month "$month" --report "$RUNNER_TEMP/prices.md"
+          code=$?
+          set -e
+          if [ "$code" = 3 ]; then
+            gh issue close "$ISSUE" --comment "Nothing left to move for $month: main already holds these ranges."; exit 0
+          fi
+          if [ "$code" != 0 ]; then exit "$code"; fi
+          echo "month=$month" >> "$GITHUB_OUTPUT"
+      - name: Rebuild the pages, then the checks
+        if: steps.move.outputs.month
+        run: |
+          sh tools/bump.sh
+          python3 tools/check.py
+      - name: Push to main
+        if: steps.move.outputs.month
+        id: push
+        env:
+          MONTH: ${{ steps.move.outputs.month }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git status --short
+          git add -A   # a fresh clone: only what the two steps above wrote (js/_premium.js is gitignored)
+          git commit -q -m "Prices to the INSEE index of $MONTH (quarterly run; published on the owner's comment on #$ISSUE)"
+          git push -q origin HEAD:main
+          echo "sha=$(git rev-parse --short HEAD)" >> "$GITHUB_OUTPUT"
+      - name: Deploy, then answer
+        if: steps.push.outputs.sha
+        env:
+          SHA: ${{ steps.push.outputs.sha }}
+        run: |
+          gh workflow run deploy.yml --ref main
+          { echo "Pushed to main as $SHA; the deploy started: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/workflows/deploy.yml"; echo
+            cat "$RUNNER_TEMP/prices.md"; } > "$RUNNER_TEMP/done.md"
+          gh issue close "$ISSUE" --comment "$(cat "$RUNNER_TEMP/done.md")"
+      - name: Say the run failed
+        if: failure()
+        env:
+          SHA: ${{ steps.push.outputs.sha }}
+        run: |
+          log="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+          if [ -n "$SHA" ]; then
+            gh issue comment "$ISSUE" --body "The prices are on main ($SHA) but starting the deploy failed, so the site may still show the old ones. Start it with: gh workflow run deploy.yml — log: $log"
+          else
+            gh issue comment "$ISSUE" --body "Publishing failed and nothing changed on the site. Comment publish again to retry. Log: $log"
+          fi
