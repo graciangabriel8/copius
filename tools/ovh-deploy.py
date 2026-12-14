@@ -1,19 +1,34 @@
-# Run by .github/workflows/deploy.yml right after `live` moves: asks OVH's API to deploy `live`, then waits until
-# copius.fr serves this commit. GitHub's webhook on `live` was the only trigger until OVH kept refusing it with a bare
-# 401 from 27 Oct 2026, while every run stayed green and the site stayed old. The API key's only rights are the deploy
-# calls of this hosting's sites (Actions secrets OVH_APP_KEY, OVH_APP_SECRET, OVH_CONSUMER_KEY, and OVH_SERVICE, the
-# hosting's name, kept out of this public file and out of the log); a second deploy of the same `live` changes nothing.
-# A refused call is red at once, whatever the site shows. Once OVH took it, the files the move changed and the front
-# pages are compared with the site: the run is green only when every one comes out as committed (a deleted one as a
-# 404 or a redirect) and the full version's data still answers 404, once SETTLE has passed since OVH took the call, so
-# a deploy that breaks the site or opens the paid files goes red too, and red if one is still off WAIT after that.
-import hashlib, http.client, json, os, re, subprocess, sys, time, urllib.error, urllib.parse, urllib.request
+# Run by .github/workflows/deploy.yml right after `live` moves: sends the files this commit changed to copius.fr's
+# server over SFTP, then waits until copius.fr serves this commit. OVH's own Git deploy, asked through its API, was the
+# way until deployment 204670 stuck in « doing » on 3 Dec 2026 and OVH refused every deploy after it with a 409 (ticket
+# CS17308849, unanswered on 14 Dec); GitHub's webhook before that had been refused since 27 Oct. The site's folder on
+# the hosting is still OVH's Git checkout: nothing asks OVH to pull into it any more.
+#
+# What the server holds is the commit named in DEPLOYED, a file beside the site's folder and outside what it serves;
+# without it, FIRST, the last commit OVH's Git deploy put there (its log, 3 Dec). The run diffs that commit against
+# this one and, in one SFTP session, puts every added or changed file, then removes every deleted one, then rewrites
+# DEPLOYED. A run that stops halfway leaves DEPLOYED on the old commit, so the next run sends the same files again,
+# and sending a file twice changes nothing.
+# Secrets: OVH_SFTP_USER, OVH_SFTP_PASSWORD (sshpass reads it from the environment, never from the command line).
+# The server's host keys are pinned in KNOWN_HOSTS (checked against a Mac that had connected before, 14 Dec 2026).
+#
+# Once sent, the files the move changed and the front pages are compared with the site: the run is green only when
+# every one comes out as committed (a deleted one as a 404 or a redirect) and the full version's data still answers
+# 404, once SETTLE has passed, so a deploy that breaks the site or opens the paid files goes red too, and red if one is
+# still off WAIT after that.
+import http.client, os, pathlib, re, subprocess, sys, tempfile, time, urllib.error, urllib.parse, urllib.request
 
-API = "https://eu.api.ovh.com/1.0"
 SITE = "https://copius.fr/"
-# ASSUMED ASK = 6 min: how long OVH takes to deploy the whole site is unknown. The checks take 2 to 4 minutes, so ASK
-# and WAIT together stay inside the job's 25.
-WAIT, SETTLE, EVERY, ASK, GAP = 12 * 60, 3 * 60, 15, 6 * 60, 30
+HOST = "ftp.cluster131.hosting.ovh.net"
+ROOT = "copius"                                  # the site's folder in the hosting's home
+DEPLOYED = "copius-deployed.sha"                 # beside ROOT, so the site never serves it
+FIRST = "82bfa131fd330d94dc83a2e5f76f94bef130f2d1"                            # OVH's last Git deploy (deployment 204670 pulled it, 3 Dec 2026)
+KNOWN_HOSTS = """\
+ftp.cluster131.hosting.ovh.net ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFsQKOu5B2nC2z50wCM/7wpKTGrT+yAPTpKqyiUDMvpm
+ftp.cluster131.hosting.ovh.net ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAACAQDgthWLAxOwq97+Wtohjnlrsv8GjpqBv1doY+fUKBZmafI4g4cPULeB2x0YnnzZUoEUrd8/boJotPk55M7YQLRok/gtNo/sUHvuq3R0ZyaaVMCwSdW+DCtHjmxYSA5hKLZuuowvk+QeXqrYDU+igrgC3acB6o5g4HOFqP4GYrnmG4eP4K51taT2Czp5r4jUMuFSigOHGoLx4VCmchDc1K7xfHEDrq/+WYHi5U2YbNg8ddeLZv5BMLsr+qQgumBSxXRwuYm7eMDMwxmLJFz8yrSq9SBBK5g3x5WpXcYTE+EwEj552KrX6/tmB4ph1IjncUPgsrxKyo1519L2aaxutHvn2WjoKlqwKuKkoFz4i4mjHEzWg82/QurtwPtIfNWlTslotaOqqGbo36uzT1EjpIZz3pkCQppuj345kvWEjkADL9+AijYFEFj29pM4ejYHPNL6fYkmGL0e5AEZaydTseidf4fzpGjIOFTbpMQlfLH/Zi7+g6NMPuzZoFhFU3kB6OCMKRYE80vxRyZy7EtQYgbK6K0b4QtxksTATnO6ICZ6FWyCm/dK0zIO6qt5WTYDX9n/tOir6m+wd8541ouzBlO14B0kNIuTLhzaQ661qziUCyCl0M+pK2HAxUX8Fh4mxWpjXnU2oQX5iHhy4LLxdoTDLfqXa+RJQ2b5SHG+bSEF1Q==
+"""
+MAX_FILES = 20000                                # far above a full rebuild (about 4,000 pages); above it, stop
+WAIT, SETTLE, EVERY = 12 * 60, 60, 15
 LOOK = 12
 # What the site never serves as is: .htaccess answers 404 for tools/, docs/ and any name starting with . or _ at any
 # depth, and the PHP under api/ is not what the site sends.
@@ -28,72 +43,68 @@ LOCKED = ("js/data-meat.js", "js/trios-premium.js", "js/plate.js")
 SERVED = (".html", ".css", ".js", ".xml", ".json", ".txt", ".svg", ".png", ".jpg", ".webp", ".ico", ".pdf", ".woff2")
 # Loaded on every visit, and rewritten by every version bump.
 FRONT = ("index.html", "atlas.html", "css/style.css", "js/app.js", "js/i18n.js", "service-worker.js")
-# What a deploy task can be once OVH took it; `cancelled` is the other value in OVH's schema.
-TAKEN = ("init", "todo", "doing", "done")
 # A network blip, a connection cut mid-answer included: http.client's errors are not OSErrors.
 NET = (urllib.error.URLError, OSError, http.client.HTTPException)
 
 
 class NoRedirect(urllib.request.HTTPRedirectHandler):
-    def redirect_request(self, *args):   # a redirect would carry the signed headers to another address, and a retired
-        return None                      # page's redirect would read as its target's bytes
+    def redirect_request(self, *args):   # a retired page's redirect would read as its target's bytes
+        return None
 
 
 def git(*args):
     return subprocess.run(("git",) + args, stdout=subprocess.PIPE, check=True).stdout   # git's errors reach the log
 
 
-def ask_once(keys):
-    # None when OVH took it; otherwise (why, worth asking again).
-    ak, secret, ck, service = keys
-
-    def hide(text):   # the log's mask misses a cut or escaped copy
-        for key in keys:
-            text = text.replace(key, "***")
-        return text
-
-    url = API + "/hosting/web/" + service + "/website/4230679/deploy"
-    body = '{"reset":false}'
-    try:
-        ts = urllib.request.urlopen(API + "/auth/time", timeout=15).read().decode().strip()
-        sig = "$1$" + hashlib.sha1("+".join([secret, ck, "POST", url, body, ts]).encode()).hexdigest()
-        req = urllib.request.Request(url, data=body.encode(), method="POST", headers={
-            "Content-Type": "application/json", "X-Ovh-Application": ak, "X-Ovh-Consumer": ck,
-            "X-Ovh-Timestamp": ts, "X-Ovh-Signature": sig})
-        with urllib.request.build_opener(NoRedirect).open(req, timeout=30) as r:
-            task = json.load(r)
-    except urllib.error.HTTPError as e:
-        try:
-            why = hide(e.read().decode("utf-8", "replace"))[:300]
-        except NET + (ValueError,):
-            why = "its answer was cut off"
-        return "OVH refused the deploy (%d): %s" % (e.code, why), e.code == 409 or e.code >= 500
-    except (urllib.error.URLError, OSError) as e:
-        return "OVH's API could not be reached: " + hide(str(e)), True
-    except (http.client.HTTPException, ValueError) as e:
-        # The type alone: the URL or header value it may be complaining about holds the name or a key.
-        return "OVH's API answered with something this script cannot read (%s)" % type(e).__name__, False
-    status = task.get("status") if isinstance(task, dict) else None
-    if status not in TAKEN:
-        return "OVH answered without taking the deploy (task status %s)" % hide(str(status))[:40], False
-    print("OVH took the deploy: task %s, %s" % (hide(str(task.get("id")))[:40], status))
-    return None
+def sftp(batch, known):
+    """One SFTP session running `batch`; its output, or a RuntimeError naming the step that failed."""
+    with tempfile.NamedTemporaryFile("w", suffix=".sftp", delete=False) as f:
+        f.write(batch)
+    r = subprocess.run(["sshpass", "-e", "sftp", "-b", f.name, "-o", "BatchMode=no", "-o", "StrictHostKeyChecking=yes",
+                        "-o", "UserKnownHostsFile=" + known, "-o", "ConnectTimeout=30", "-o", "ServerAliveInterval=15",
+                        "%s@%s" % (os.environ["OVH_SFTP_USER"], HOST)],
+                       stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=15 * 60)
+    os.unlink(f.name)
+    if r.returncode:
+        tail = [l for l in r.stdout.splitlines() if l and not l.startswith("sftp>")][-3:]
+        raise RuntimeError("SFTP stopped (exit %d): %s" % (r.returncode, " | ".join(tail) or "no message"))
+    return r.stdout
 
 
-def deploy():
-    keys = [os.environ.get(k, "").strip() for k in ("OVH_APP_KEY", "OVH_APP_SECRET", "OVH_CONSUMER_KEY", "OVH_SERVICE")]
-    if not all(keys):
-        return "the OVH_* secrets are not set, so no deploy was asked"
-    # Bounded, and a second deploy changes nothing: a blip, a 5xx, or a 409, OVH's answer while another deployment runs,
-    # which may have started before `live` moved.
-    deadline = time.time() + ASK
-    while True:
-        answer = ask_once(keys)
-        if answer is None:
-            return None
-        if not answer[1] or time.time() >= deadline:
-            return answer[0]
-        time.sleep(GAP)
+def q(path):
+    if any(c in path for c in '"\n\\'): raise RuntimeError("a file name this run cannot quote: %r" % path)
+    return '"%s"' % path
+
+
+def send(known):
+    """Sends what changed since the server's commit; returns that commit."""
+    with tempfile.TemporaryDirectory() as tmp:
+        sftp('-get %s %s\n' % (DEPLOYED, q(tmp + "/d")), known)                  # '-': a missing file is not an error
+        p = pathlib.Path(tmp, "d")
+        base = p.read_text().strip() if p.exists() else FIRST
+    if not re.fullmatch(r"[0-9a-f]{40}", base): raise RuntimeError("%s holds no full commit id" % DEPLOYED)
+    head = git("rev-parse", "HEAD").decode().strip()
+    if base == head:
+        print("the server already holds %s" % head[:11]); return base
+    # Only the trees are needed to list names, so the base commit comes without its 870 MB of file contents.
+    git("fetch", "-q", "--depth=1", "--filter=blob:none", "--no-tags", "origin", base)
+    out = git("diff", "-z", "--name-status", "--no-renames", base, "HEAD").decode().split("\0")
+    pairs = list(zip(out[0::2], out[1::2]))
+    put = [n for s, n in pairs if s[0] in "AMT"]
+    gone = [n for s, n in pairs if s[0] == "D"]
+    if len(put) + len(gone) > MAX_FILES: raise RuntimeError("%d files to send: more than %d, stopped" % (len(put) + len(gone), MAX_FILES))
+    new = [n for s, n in pairs if s[0] == "A"]                                  # a changed file's folder exists
+    dirs = sorted({"/".join(n.split("/")[:k]) for n in new for k in range(1, n.count("/") + 1)})
+    lines = ["-mkdir %s" % q(ROOT + "/" + d) for d in dirs]
+    lines += ["put %s %s" % (q(n), q(ROOT + "/" + n)) for n in put]
+    lines += ["-rm %s" % q(ROOT + "/" + n) for n in gone]
+    with tempfile.NamedTemporaryFile("w", delete=False) as f:
+        f.write(head + "\n")
+    lines += ["put %s %s" % (q(f.name), DEPLOYED)]                              # last: only a full send moves it
+    print("sending %s..%s: %d files put, %d removed" % (base[:11], head[:11], len(put), len(gone)))
+    sftp("\n".join(lines) + "\n", known)
+    os.unlink(f.name)
+    return base
 
 
 def fetch(path):
@@ -128,18 +139,12 @@ def landed(path, got):
     return got == want or (want == 404 and isinstance(got, int) and 300 <= got < 400)
 
 
-def files():
-    # The checkout's origin/live is the old `live`, fetched before the move, so the diff lists what the move changed.
-    # On a re-run or a dispatch `live` already was this commit, and the commit's own changes stand in (deploy.yml
-    # fetches live two commits deep for this). Bounded: LOOK files from the move, first to last, then the front pages.
-    base = "refs/remotes/origin/live"
-    if git("rev-parse", base) == git("rev-parse", "HEAD"):
-        base = "HEAD^"
+def files(base):
+    # What the send changed, bounded: LOOK files first to last, then the front pages and the locked files.
     names = [os.fsdecode(n) for n in git("diff", "-z", "--name-only", "--no-renames", base, "HEAD").split(b"\0")]
     moved = [p for p in names if p and served(p)]
     if not moved:
-        print("::warning::this push changed no file the run can compare, so green only means OVH took the call and the "
-              "site still answers: OVH's deployment history is the proof")
+        print("::warning::this send changed no file the run can compare: green only means the site still answers")
     picks = moved
     if len(moved) > LOOK:
         print("%d changed files, comparing %d from first to last" % (len(moved), LOOK))
@@ -147,23 +152,22 @@ def files():
     return {**{p: committed(p) for p in picks + [p for p in FRONT if p not in picks]}, **{p: 404 for p in LOCKED}}
 
 
-picked = None
 try:
-    expected = files()
-except (subprocess.CalledProcessError, OSError) as e:
-    # Comparing is only how the run checks the deploy: the deploy is still asked for, then the run is red.
-    picked = "the files to compare could not be picked (%s)" % type(e).__name__
-
-problem = deploy()
-if problem or picked:
-    print("::error::" + "; ".join(filter(None, (problem, picked))))
+    if not (os.environ.get("OVH_SFTP_USER") and os.environ.get("SSHPASS")):
+        raise RuntimeError("the OVH_SFTP_USER and OVH_SFTP_PASSWORD secrets are not set, so nothing was sent")
+    with tempfile.NamedTemporaryFile("w", delete=False) as kh:
+        kh.write(KNOWN_HOSTS)
+    base = send(kh.name)
+    expected = files(base)
+except (RuntimeError, subprocess.CalledProcessError, subprocess.TimeoutExpired, OSError) as e:
+    print("::error::" + str(e))
     sys.exit(1)
 
-asked = time.time()   # after any asking again, which must not eat the window that catches a deploy breaking the site
+sent = time.time()
 while True:
     last = {p: fetch(p) for p in expected}
     pending = [p for p in expected if not landed(p, last[p])]
-    waited = time.time() - asked
+    waited = time.time() - sent
     if (not pending and waited >= SETTLE) or waited > WAIT:
         break
     time.sleep(EVERY)
@@ -173,7 +177,7 @@ if pending:
         if r is None or isinstance(r, int):
             return "no answer" if r is None else "HTTP %d" % r
         return "the file itself, not a 404" if expected[p] == 404 else "another copy"
-    print("::error::%d minutes after the deploy, copius.fr still answers %s" % (
+    print("::error::%d minutes after the send, copius.fr still answers %s" % (
         WAIT // 60, ", ".join("%s with %s" % (p, says(p)) for p in pending)))
     sys.exit(1)
 print("copius.fr serves this commit's " + ", ".join(expected))

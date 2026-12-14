@@ -1,8 +1,7 @@
 # Every push to main runs tools/check.py. Only when it passes does this workflow move the branch `live` to that
-# commit; OVH deploys `live` (its Git link points at that branch). tools/ovh-deploy.py then asks OVH's API for that
-# deploy and waits until copius.fr serves the new files, because OVH can refuse GitHub's webhook for hours and a
-# refused notice left the site old under a green run. A red check leaves `live`, so the site, on the last good
-# version. Pushes keep going to main as before.
+# commit; tools/ovh-deploy.py then sends the files it changed to copius.fr's server over SFTP and waits until
+# copius.fr serves them (OVH's own Git deploy stuck on 3 Dec 2026 and refused every deploy after it). A red check
+# leaves `live`, so the site, on the last good version. Pushes keep going to main as before.
 # `live` only moves forward along main (GitHub's API refuses anything else, so the clone here needs no history);
 # if main's history were ever rewritten, the move is refused and the run is red. `live` is created once by hand.
 # Runs queue rather than cancel each other; a run whose commit is no longer main's newest stands down and lets
@@ -46,11 +45,11 @@ jobs:
           gh api -X PATCH "repos/$GITHUB_REPOSITORY/git/refs/heads/live" -f sha="$GITHUB_SHA" -F force=false --silent
           echo "live is now $GITHUB_SHA"
           echo "moved=true" >> "$GITHUB_OUTPUT"
-      - name: Deploy live on OVH, then wait until copius.fr serves it
+      - name: Send live to copius.fr's server, then wait until copius.fr serves it
         if: steps.promote.outputs.moved == 'true'
         env:
-          OVH_APP_KEY: ${{ secrets.OVH_APP_KEY }}
-          OVH_APP_SECRET: ${{ secrets.OVH_APP_SECRET }}
-          OVH_CONSUMER_KEY: ${{ secrets.OVH_CONSUMER_KEY }}
-          OVH_SERVICE: ${{ secrets.OVH_SERVICE }}
-        run: python3 tools/ovh-deploy.py
+          OVH_SFTP_USER: ${{ secrets.OVH_SFTP_USER }}
+          SSHPASS: ${{ secrets.OVH_SFTP_PASSWORD }}
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq sshpass >/dev/null
+          python3 tools/ovh-deploy.py
