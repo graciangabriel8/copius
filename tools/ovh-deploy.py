@@ -5,31 +5,36 @@
 # the hosting is still OVH's Git checkout: nothing asks OVH to pull into it any more.
 #
 # What the server holds is the commit named in DEPLOYED, a file beside the site's folder and outside what it serves;
-# without it, FIRST, the last commit OVH's Git deploy put there (its log, 3 Dec). The run diffs that commit against
-# this one and, in one SFTP session, puts every added or changed file, then removes every deleted one, then rewrites
-# DEPLOYED. A run that stops halfway leaves DEPLOYED on the old commit, so the next run sends the same files again,
-# and sending a file twice changes nothing.
+# when that file does not exist, FIRST, the last commit OVH's Git deploy put there (its log, 3 Dec). The run diffs that
+# commit against this one and, in one SFTP session (plan() below): removes the deleted files, so a folder that became a
+# file or the reverse never blocks a put; puts every added or changed file under a temporary name and renames it over
+# the old one, which OpenSSH's SFTP server does in one step, so no visitor ever gets half a file; sends the assets
+# before the pages and each .htaccess last, so a page never asks for CSS or JS older than itself and the rules that
+# keep the paid data private are never half written; and rewrites DEPLOYED last. A run that stops halfway leaves
+# DEPLOYED on the old commit, so the next run sends the same files again, and sending a file twice changes nothing.
 # Secrets: OVH_SFTP_USER, OVH_SFTP_PASSWORD (sshpass reads it from the environment, never from the command line).
 # The server's host keys are pinned in KNOWN_HOSTS (checked against a Mac that had connected before, 14 Dec 2026).
+# tools/test-ovh-deploy.py checks plan()'s order.
 #
-# Once sent, the files the move changed and the front pages are compared with the site: the run is green only when
-# every one comes out as committed (a deleted one as a 404 or a redirect) and the full version's data still answers
-# 404, once SETTLE has passed, so a deploy that breaks the site or opens the paid files goes red too, and red if one is
-# still off WAIT after that.
+# Once sent, the files the send changed (every deleted one, a sample of the rest) and the front pages are compared with
+# the site: the run is green only when every one comes out as committed (a deleted one as a 404 or a redirect) and the
+# full version's data still answers 404, once SETTLE has passed, and red if one is still off WAIT after that.
 import http.client, os, pathlib, re, subprocess, sys, tempfile, time, urllib.error, urllib.parse, urllib.request
 
 SITE = "https://copius.fr/"
 HOST = "ftp.cluster131.hosting.ovh.net"
 ROOT = "copius"                                  # the site's folder in the hosting's home
 DEPLOYED = "copius-deployed.sha"                 # beside ROOT, so the site never serves it
-FIRST = "82bfa131fd330d94dc83a2e5f76f94bef130f2d1"                            # OVH's last Git deploy (deployment 204670 pulled it, 3 Dec 2026)
+FIRST = "82bfa131fd330d94dc83a2e5f76f94bef130f2d1"   # OVH's last Git deploy (deployment 204670 pulled it, 3 Dec 2026)
+TMP = ".deploying"                               # a name .htaccess never serves (it starts with a dot after the /)
 KNOWN_HOSTS = """\
 ftp.cluster131.hosting.ovh.net ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFsQKOu5B2nC2z50wCM/7wpKTGrT+yAPTpKqyiUDMvpm
 ftp.cluster131.hosting.ovh.net ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAACAQDgthWLAxOwq97+Wtohjnlrsv8GjpqBv1doY+fUKBZmafI4g4cPULeB2x0YnnzZUoEUrd8/boJotPk55M7YQLRok/gtNo/sUHvuq3R0ZyaaVMCwSdW+DCtHjmxYSA5hKLZuuowvk+QeXqrYDU+igrgC3acB6o5g4HOFqP4GYrnmG4eP4K51taT2Czp5r4jUMuFSigOHGoLx4VCmchDc1K7xfHEDrq/+WYHi5U2YbNg8ddeLZv5BMLsr+qQgumBSxXRwuYm7eMDMwxmLJFz8yrSq9SBBK5g3x5WpXcYTE+EwEj552KrX6/tmB4ph1IjncUPgsrxKyo1519L2aaxutHvn2WjoKlqwKuKkoFz4i4mjHEzWg82/QurtwPtIfNWlTslotaOqqGbo36uzT1EjpIZz3pkCQppuj345kvWEjkADL9+AijYFEFj29pM4ejYHPNL6fYkmGL0e5AEZaydTseidf4fzpGjIOFTbpMQlfLH/Zi7+g6NMPuzZoFhFU3kB6OCMKRYE80vxRyZy7EtQYgbK6K0b4QtxksTATnO6ICZ6FWyCm/dK0zIO6qt5WTYDX9n/tOir6m+wd8541ouzBlO14B0kNIuTLhzaQ661qziUCyCl0M+pK2HAxUX8Fh4mxWpjXnU2oQX5iHhy4LLxdoTDLfqXa+RJQ2b5SHG+bSEF1Q==
 """
 MAX_FILES = 20000                                # far above a full rebuild (about 4,000 pages); above it, stop
-WAIT, SETTLE, EVERY = 12 * 60, 60, 15
-LOOK = 12
+SEND = 15 * 60                                   # the SFTP session's limit; with the checks and WAIT, inside the job's 40
+WAIT, SETTLE, EVERY = 3 * 60, 60, 15             # the send is done before the wait starts: a file off after 3 min stays off
+LOOK, GONE = 12, 200
 # What the site never serves as is: .htaccess answers 404 for tools/, docs/ and any name starting with . or _ at any
 # depth, and the PHP under api/ is not what the site sends.
 NOT_SERVED = ("tools/", "docs/", "api/")
@@ -60,11 +65,15 @@ def sftp(batch, known):
     """One SFTP session running `batch`; its output, or a RuntimeError naming the step that failed."""
     with tempfile.NamedTemporaryFile("w", suffix=".sftp", delete=False) as f:
         f.write(batch)
-    r = subprocess.run(["sshpass", "-e", "sftp", "-b", f.name, "-o", "BatchMode=no", "-o", "StrictHostKeyChecking=yes",
-                        "-o", "UserKnownHostsFile=" + known, "-o", "ConnectTimeout=30", "-o", "ServerAliveInterval=15",
-                        "%s@%s" % (os.environ["OVH_SFTP_USER"], HOST)],
-                       stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=15 * 60)
-    os.unlink(f.name)
+    try:
+        r = subprocess.run(["sshpass", "-e", "sftp", "-b", f.name, "-o", "BatchMode=no", "-o", "StrictHostKeyChecking=yes",
+                            "-o", "UserKnownHostsFile=" + known, "-o", "ConnectTimeout=30", "-o", "ServerAliveInterval=15",
+                            "%s@%s" % (os.environ["OVH_SFTP_USER"], HOST)],
+                           stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=SEND)
+    except subprocess.TimeoutExpired:   # its message would print the command line, the user name in it
+        raise RuntimeError("the SFTP session ran past %d minutes and was stopped" % (SEND // 60))
+    finally:
+        os.unlink(f.name)
     if r.returncode:
         tail = [l for l in r.stdout.splitlines() if l and not l.startswith("sftp>")][-3:]
         raise RuntimeError("SFTP stopped (exit %d): %s" % (r.returncode, " | ".join(tail) or "no message"))
@@ -76,34 +85,57 @@ def q(path):
     return '"%s"' % path
 
 
-def send(known):
-    """Sends what changed since the server's commit; returns that commit."""
-    with tempfile.TemporaryDirectory() as tmp:
-        sftp('-get %s %s\n' % (DEPLOYED, q(tmp + "/d")), known)                  # '-': a missing file is not an error
-        p = pathlib.Path(tmp, "d")
-        base = p.read_text().strip() if p.exists() else FIRST
-    if not re.fullmatch(r"[0-9a-f]{40}", base): raise RuntimeError("%s holds no full commit id" % DEPLOYED)
-    head = git("rev-parse", "HEAD").decode().strip()
-    if base == head:
-        print("the server already holds %s" % head[:11]); return base
-    # Only the trees are needed to list names, so the base commit comes without its 870 MB of file contents.
-    git("fetch", "-q", "--depth=1", "--filter=blob:none", "--no-tags", "origin", base)
-    out = git("diff", "-z", "--name-status", "--no-renames", base, "HEAD").decode().split("\0")
-    pairs = list(zip(out[0::2], out[1::2]))
-    put = [n for s, n in pairs if s[0] in "AMT"]
-    gone = [n for s, n in pairs if s[0] == "D"]
-    if len(put) + len(gone) > MAX_FILES: raise RuntimeError("%d files to send: more than %d, stopped" % (len(put) + len(gone), MAX_FILES))
+def rank(name):
+    """Assets first, then pages, then each .htaccess."""
+    base = name.rsplit("/", 1)[-1]
+    return 2 if base == ".htaccess" else 1 if base.endswith((".html", ".php")) else 0
+
+
+def plan(pairs, marker):
+    """The SFTP batch for git's (status, name) pairs; `marker` is a local file holding the new commit."""
+    put = sorted((n for s, n in pairs if s[0] in "AMT"), key=lambda n: (rank(n), n))
+    gone = sorted(n for s, n in pairs if s[0] == "D")
     new = [n for s, n in pairs if s[0] == "A"]                                  # a changed file's folder exists
     dirs = sorted({"/".join(n.split("/")[:k]) for n in new for k in range(1, n.count("/") + 1)})
-    lines = ["-mkdir %s" % q(ROOT + "/" + d) for d in dirs]
-    lines += ["put %s %s" % (q(n), q(ROOT + "/" + n)) for n in put]
-    lines += ["-rm %s" % q(ROOT + "/" + n) for n in gone]
+    lines = ["-rm %s" % q(ROOT + "/" + n) for n in gone]                        # '-': gone already on a re-run
+    lines += ["-mkdir %s" % q(ROOT + "/" + d) for d in dirs]                    # '-': there already
+    for n in put:
+        lines += ["put %s %s" % (q("./" + n), q(ROOT + "/" + n + TMP)), "rename %s %s" % (q(ROOT + "/" + n + TMP), q(ROOT + "/" + n))]
+    lines += ["put %s %s" % (q(marker), q(DEPLOYED + TMP)), "rename %s %s" % (q(DEPLOYED + TMP), q(DEPLOYED))]
+    return lines, len(put), len(gone)
+
+
+def send(known):
+    """Sends what changed since the server's commit; returns the commit to compare against."""
+    head = git("rev-parse", "HEAD").decode().strip()
+    with tempfile.TemporaryDirectory() as tmp:
+        said = sftp('-get %s %s\n' % (q(DEPLOYED), q(tmp + "/d")), known)        # '-': its absence is read below
+        p = pathlib.Path(tmp, "d")
+        if p.exists():
+            base = p.read_text().strip()
+        elif "not found" in said:
+            print("::warning::%s is not on the server yet: sending from %s, OVH's last Git deploy" % (DEPLOYED, FIRST[:11]))
+            base = FIRST
+        else:
+            raise RuntimeError("%s could not be read: %s" % (DEPLOYED, " | ".join(said.splitlines()[-2:])))
+    if not re.fullmatch(r"[0-9a-f]{40}", base):
+        raise RuntimeError("%s holds no full commit id: put the server's commit in it by hand" % DEPLOYED)
+    if base == head:
+        print("the server already holds %s" % head[:11])
+        return "HEAD^"                                                          # deploy.yml fetches live two deep
+    # Only the trees are needed to list names, so the base commit comes without its 870 MB of file contents.
+    git("fetch", "-q", "--depth=1", "--filter=blob:none", "--no-tags", "origin", base)
+    out = os.fsdecode(git("diff", "-z", "--name-status", "--no-renames", base, "HEAD")).split("\0")
+    pairs = list(zip(out[0::2], out[1::2]))
+    if len(pairs) > MAX_FILES: raise RuntimeError("%d files to send: more than %d, stopped" % (len(pairs), MAX_FILES))
     with tempfile.NamedTemporaryFile("w", delete=False) as f:
         f.write(head + "\n")
-    lines += ["put %s %s" % (q(f.name), DEPLOYED)]                              # last: only a full send moves it
-    print("sending %s..%s: %d files put, %d removed" % (base[:11], head[:11], len(put), len(gone)))
-    sftp("\n".join(lines) + "\n", known)
-    os.unlink(f.name)
+    lines, n_put, n_gone = plan(pairs, f.name)
+    print("sending %s..%s: %d files put, %d removed" % (base[:11], head[:11], n_put, n_gone))
+    try:
+        sftp("\n".join(lines) + "\n", known)
+    finally:
+        os.unlink(f.name)
     return base
 
 
@@ -134,50 +166,57 @@ def served(path):
     return path in PUBLIC_JS if path.startswith("js/") else path.endswith(SERVED)
 
 
-def landed(path, got):
+def landed(path, got, expected):
     want = expected[path]
     return got == want or (want == 404 and isinstance(got, int) and 300 <= got < 400)
 
 
 def files(base):
-    # What the send changed, bounded: LOOK files first to last, then the front pages and the locked files.
-    names = [os.fsdecode(n) for n in git("diff", "-z", "--name-only", "--no-renames", base, "HEAD").split(b"\0")]
-    moved = [p for p in names if p and served(p)]
-    if not moved:
+    # What the send changed: every deleted served file (up to GONE), LOOK of the others first to last, then the front
+    # pages and the locked files.
+    out = os.fsdecode(git("diff", "-z", "--name-status", "--no-renames", base, "HEAD")).split("\0")
+    pairs = [(s, n) for s, n in zip(out[0::2], out[1::2]) if served(n)]
+    gone = [n for s, n in pairs if s[0] == "D"][:GONE]
+    moved = [n for s, n in pairs if s[0] != "D"]
+    if not pairs:
         print("::warning::this send changed no file the run can compare: green only means the site still answers")
     picks = moved
     if len(moved) > LOOK:
         print("%d changed files, comparing %d from first to last" % (len(moved), LOOK))
         picks = [moved[i * (len(moved) - 1) // (LOOK - 1)] for i in range(LOOK)]
+    picks = gone + picks
     return {**{p: committed(p) for p in picks + [p for p in FRONT if p not in picks]}, **{p: 404 for p in LOCKED}}
 
 
-try:
-    if not (os.environ.get("OVH_SFTP_USER") and os.environ.get("SSHPASS")):
-        raise RuntimeError("the OVH_SFTP_USER and OVH_SFTP_PASSWORD secrets are not set, so nothing was sent")
-    with tempfile.NamedTemporaryFile("w", delete=False) as kh:
-        kh.write(KNOWN_HOSTS)
-    base = send(kh.name)
-    expected = files(base)
-except (RuntimeError, subprocess.CalledProcessError, subprocess.TimeoutExpired, OSError) as e:
-    print("::error::" + str(e))
-    sys.exit(1)
+def main():
+    try:
+        if not (os.environ.get("OVH_SFTP_USER") and os.environ.get("SSHPASS")):
+            raise RuntimeError("the OVH_SFTP_USER and OVH_SFTP_PASSWORD secrets are not set, so nothing was sent")
+        with tempfile.NamedTemporaryFile("w", delete=False) as kh:
+            kh.write(KNOWN_HOSTS)
+        expected = files(send(kh.name))
+    except (RuntimeError, ValueError, subprocess.CalledProcessError, OSError) as e:
+        print("::error::" + str(e))
+        sys.exit(1)
+    sent = time.time()
+    while True:
+        last = {p: fetch(p) for p in expected}
+        pending = [p for p in expected if not landed(p, last[p], expected)]
+        waited = time.time() - sent
+        if (not pending and waited >= SETTLE) or waited > WAIT:
+            break
+        time.sleep(EVERY)
+    if pending:
+        def says(p):
+            r = last[p]
+            if r is None or isinstance(r, int):
+                return "no answer" if r is None else "HTTP %d" % r
+            return "the file itself, not a 404" if expected[p] == 404 else "another copy"
+        print("::error::%d minutes after the send, copius.fr still answers %s" % (
+            WAIT // 60, ", ".join("%s with %s" % (p, says(p)) for p in pending)))
+        sys.exit(1)
+    print("copius.fr serves this commit's " + ", ".join(expected))
 
-sent = time.time()
-while True:
-    last = {p: fetch(p) for p in expected}
-    pending = [p for p in expected if not landed(p, last[p])]
-    waited = time.time() - sent
-    if (not pending and waited >= SETTLE) or waited > WAIT:
-        break
-    time.sleep(EVERY)
-if pending:
-    def says(p):
-        r = last[p]
-        if r is None or isinstance(r, int):
-            return "no answer" if r is None else "HTTP %d" % r
-        return "the file itself, not a 404" if expected[p] == 404 else "another copy"
-    print("::error::%d minutes after the send, copius.fr still answers %s" % (
-        WAIT // 60, ", ".join("%s with %s" % (p, says(p)) for p in pending)))
-    sys.exit(1)
-print("copius.fr serves this commit's " + ", ".join(expected))
+
+if __name__ == "__main__":
+    main()

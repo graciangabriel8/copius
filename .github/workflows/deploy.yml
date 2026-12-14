@@ -20,12 +20,12 @@ permissions:
 jobs:
   check-and-promote:
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 40   # checks ~4 min, then the send (15 at most) and the wait (3)
     steps:
       - uses: actions/checkout@v4
       - name: Fetch live (the checks compare css/ and js/ with it)
-        # Two commits deep: on a re-run live is this commit, and depth 1 would cut its parent, which
-        # tools/ovh-deploy.py then compares it with.
+        # Two commits deep: on a re-run the server already holds this commit, and tools/ovh-deploy.py then
+        # compares the site with what this commit changed from its parent.
         run: git fetch --depth=2 --no-tags origin live:refs/remotes/origin/live
       - name: Checks
         run: python3 tools/check.py
@@ -33,7 +33,9 @@ jobs:
         run: sh tools/test-ig-item.sh
       - name: A withdrawal sent with the address alone waits for its link (tools/test-withdraw.php)
         run: php tools/test-withdraw.php
-      - name: Move live to this commit (OVH deploys live)
+      - name: The deploy's SFTP batch keeps its order (tools/test-ovh-deploy.py)
+        run: python3 tools/test-ovh-deploy.py
+      - name: Move live to this commit (the commit the site should serve)
         id: promote
         env:
           GH_TOKEN: ${{ github.token }}
@@ -45,11 +47,12 @@ jobs:
           gh api -X PATCH "repos/$GITHUB_REPOSITORY/git/refs/heads/live" -f sha="$GITHUB_SHA" -F force=false --silent
           echo "live is now $GITHUB_SHA"
           echo "moved=true" >> "$GITHUB_OUTPUT"
+      - name: Install sshpass (feeds the SFTP password from the environment)
+        if: steps.promote.outputs.moved == 'true'
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq sshpass >/dev/null
       - name: Send live to copius.fr's server, then wait until copius.fr serves it
         if: steps.promote.outputs.moved == 'true'
         env:
           OVH_SFTP_USER: ${{ secrets.OVH_SFTP_USER }}
           SSHPASS: ${{ secrets.OVH_SFTP_PASSWORD }}
-        run: |
-          sudo apt-get update -qq && sudo apt-get install -y -qq sshpass >/dev/null
-          python3 tools/ovh-deploy.py
+        run: python3 tools/ovh-deploy.py
