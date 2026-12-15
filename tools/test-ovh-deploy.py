@@ -9,7 +9,8 @@ d = importlib.util.module_from_spec(spec); spec.loader.exec_module(d)
 
 pairs = [("M", ".htaccess"), ("M", "index.html"), ("A", "i/new/index.html"), ("M", "css/style.css"),
          ("D", "old/page.html"), ("A", "-odd.txt"), ("M", "js/.htaccess"), ("T", "api/x.php")]
-lines, n_put, n_gone = d.plan(pairs, "/tmp/marker")
+phases, n_put, n_gone = d.plan(pairs, "/tmp/marker")
+lines = [l for ph in phases for b in ph for l in b]
 fail = []
 def check(ok, what):
     if not ok: fail.append(what)
@@ -36,5 +37,9 @@ except RuntimeError:
     pass
 a = d.argv("b", "k", "u")
 check(a.index("BatchMode=no") < a.index("-b"), "BatchMode=no before -b, or password login is off")
+many = [("M", "i/%d/index.html" % k) for k in range(100)] + [("M", "css/a.css"), ("M", ".htaccess")]
+ph, _, _ = d.plan(many, "/tmp/marker")
+check([len(b) for b in ph] == [1, d.LANES, 1], "pages shared between the lanes, assets before them, .htaccess and the marker alone at the end")
+check(sorted(l for b in ph[1] for l in b if l[:3] == "put") == sorted('put "./%s" "copius/%s%s"' % (n, n, d.TMP) for _, n in many[:100]), "every page in one lane, once")
 print("\n".join("FAIL: " + f for f in fail) or "ovh-deploy plan: ok (%d lines)" % len(lines))
 sys.exit(1 if fail else 0)

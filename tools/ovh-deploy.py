@@ -6,9 +6,10 @@
 #
 # What the server holds is the commit named in DEPLOYED, a file beside the site's folder and outside what it serves;
 # when that file does not exist, FIRST, the last commit OVH's Git deploy put there (its log, 3 Dec). The run diffs that
-# commit against this one and, in one SFTP session (plan() below): removes the deleted files, so a folder that became a
+# commit against this one and, in four phases (plan() below): removes the deleted files, so a folder that became a
 # file or the reverse never blocks a put; puts every added or changed file under a temporary name and renames it over
-# the old one, which OpenSSH's SFTP server does in one step, so no visitor ever gets half a file; sends the assets
+# the old one, which OpenSSH's SFTP server does in one step, so no visitor ever gets half a file; LANES sessions share
+# the files, since one session sends about two a second and a version bump rewrites 4,000 pages; sends the assets
 # before the pages and each .htaccess last, so a page never asks for CSS or JS older than itself and the rules that
 # keep the paid data private are never half written; and rewrites DEPLOYED last. A run that stops halfway leaves
 # DEPLOYED on the old commit, so the next run sends the same files again, and sending a file twice changes nothing.
@@ -19,7 +20,7 @@
 # Once sent, the files the send changed (every deleted one, a sample of the rest) and the front pages are compared with
 # the site: the run is green only when every one comes out as committed (a deleted one as a 404 or a redirect) and the
 # full version's data still answers 404, once SETTLE has passed, and red if one is still off WAIT after that.
-import http.client, os, pathlib, re, subprocess, sys, tempfile, time, urllib.error, urllib.parse, urllib.request
+import concurrent.futures, http.client, os, pathlib, re, subprocess, sys, tempfile, time, urllib.error, urllib.parse, urllib.request
 
 SITE = "https://copius.fr/"
 HOST = "ftp.cluster131.hosting.ovh.net"
@@ -32,7 +33,8 @@ ftp.cluster131.hosting.ovh.net ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFsQKOu5B2nC2
 ftp.cluster131.hosting.ovh.net ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAACAQDgthWLAxOwq97+Wtohjnlrsv8GjpqBv1doY+fUKBZmafI4g4cPULeB2x0YnnzZUoEUrd8/boJotPk55M7YQLRok/gtNo/sUHvuq3R0ZyaaVMCwSdW+DCtHjmxYSA5hKLZuuowvk+QeXqrYDU+igrgC3acB6o5g4HOFqP4GYrnmG4eP4K51taT2Czp5r4jUMuFSigOHGoLx4VCmchDc1K7xfHEDrq/+WYHi5U2YbNg8ddeLZv5BMLsr+qQgumBSxXRwuYm7eMDMwxmLJFz8yrSq9SBBK5g3x5WpXcYTE+EwEj552KrX6/tmB4ph1IjncUPgsrxKyo1519L2aaxutHvn2WjoKlqwKuKkoFz4i4mjHEzWg82/QurtwPtIfNWlTslotaOqqGbo36uzT1EjpIZz3pkCQppuj345kvWEjkADL9+AijYFEFj29pM4ejYHPNL6fYkmGL0e5AEZaydTseidf4fzpGjIOFTbpMQlfLH/Zi7+g6NMPuzZoFhFU3kB6OCMKRYE80vxRyZy7EtQYgbK6K0b4QtxksTATnO6ICZ6FWyCm/dK0zIO6qt5WTYDX9n/tOir6m+wd8541ouzBlO14B0kNIuTLhzaQ661qziUCyCl0M+pK2HAxUX8Fh4mxWpjXnU2oQX5iHhy4LLxdoTDLfqXa+RJQ2b5SHG+bSEF1Q==
 """
 MAX_FILES = 20000                                # far above a full rebuild (about 4,000 pages); above it, stop
-SEND = 15 * 60                                   # the SFTP session's limit; with the checks and WAIT, inside the job's 40
+SEND = 20 * 60                                   # the whole send's limit; with the checks and WAIT, inside the job's 40
+LANES = 6                                        # 15 Dec 2026: one session got 1,970 of 4,055 files through in 15 min
 WAIT, SETTLE, EVERY = 3 * 60, 60, 15             # the send is done before the wait starts: a file off after 3 min stays off
 LOOK, GONE = 12, 200
 # What the site never serves as is: .htaccess answers 404 for tools/, docs/ and any name starting with . or _ at any
@@ -68,15 +70,15 @@ def argv(batch, known, user):
             "-o", "UserKnownHostsFile=" + known, "-o", "ConnectTimeout=30", "-o", "ServerAliveInterval=15", "%s@%s" % (user, HOST)]
 
 
-def sftp(batch, known):
+def sftp(batch, known, limit=SEND):
     """One SFTP session running `batch`; its output, or a RuntimeError naming the step that failed."""
     with tempfile.NamedTemporaryFile("w", suffix=".sftp", delete=False) as f:
         f.write(batch)
     try:
         r = subprocess.run(argv(f.name, known, os.environ["OVH_SFTP_USER"]),
-                           stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=SEND)
+                           stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=limit)
     except subprocess.TimeoutExpired:   # its message would print the command line, the user name in it
-        raise RuntimeError("the SFTP session ran past %d minutes and was stopped" % (SEND // 60))
+        raise RuntimeError("the send ran past %d minutes and was stopped" % (SEND // 60))
     finally:
         os.unlink(f.name)
     if r.returncode:
@@ -96,18 +98,32 @@ def rank(name):
     return 2 if base == ".htaccess" else 1 if base.endswith((".html", ".php")) else 0
 
 
+def swap(local, remote):
+    return ["put %s %s" % (q(local), q(remote + TMP)), "rename %s %s" % (q(remote + TMP), q(remote))]
+
+
 def plan(pairs, marker):
-    """The SFTP batch for git's (status, name) pairs; `marker` is a local file holding the new commit."""
-    put = sorted((n for s, n in pairs if s[0] in "AMT"), key=lambda n: (rank(n), n))
+    """The phases for git's (status, name) pairs, each a list of SFTP batches that can run side by side; `marker` is a
+    local file holding the new commit."""
+    put = sorted(n for s, n in pairs if s[0] in "AMT")
     gone = sorted(n for s, n in pairs if s[0] == "D")
     new = [n for s, n in pairs if s[0] == "A"]                                  # a changed file's folder exists
     dirs = sorted({"/".join(n.split("/")[:k]) for n in new for k in range(1, n.count("/") + 1)})
-    lines = ["-rm %s" % q(ROOT + "/" + n) for n in gone]                        # '-': gone already on a re-run
-    lines += ["-mkdir %s" % q(ROOT + "/" + d) for d in dirs]                    # '-': there already
-    for n in put:
-        lines += ["put %s %s" % (q("./" + n), q(ROOT + "/" + n + TMP)), "rename %s %s" % (q(ROOT + "/" + n + TMP), q(ROOT + "/" + n))]
-    lines += ["put %s %s" % (q(marker), q(DEPLOYED + TMP)), "rename %s %s" % (q(DEPLOYED + TMP), q(DEPLOYED))]
-    return lines, len(put), len(gone)
+    first = ["-rm %s" % q(ROOT + "/" + n) for n in gone]                        # '-': gone already on a re-run
+    first += ["-mkdir %s" % q(ROOT + "/" + d) for d in dirs]                    # '-': there already
+    lanes = lambda names: [[l for n in names[k::LANES] for l in swap("./" + n, ROOT + "/" + n)] for k in range(min(LANES, len(names)))]
+    last = [l for n in put if rank(n) == 2 for l in swap("./" + n, ROOT + "/" + n)] + swap(marker, DEPLOYED)
+    phases = [[first] if first else [], lanes([n for n in put if rank(n) == 0]), lanes([n for n in put if rank(n) == 1]), [last]]
+    return [ph for ph in phases if ph], len(put), len(gone)
+
+
+def run(phases, known):
+    """Each phase's batches side by side, a phase only once the one before it is whole."""
+    end = time.time() + SEND
+    for batches in phases:
+        with concurrent.futures.ThreadPoolExecutor(len(batches)) as pool:
+            jobs = [pool.submit(sftp, "\n".join(b) + "\n", known, max(1, end - time.time())) for b in batches]
+        for job in jobs: job.result()
 
 
 def send(known):
@@ -135,10 +151,11 @@ def send(known):
     if len(pairs) > MAX_FILES: raise RuntimeError("%d files to send: more than %d, stopped" % (len(pairs), MAX_FILES))
     with tempfile.NamedTemporaryFile("w", delete=False) as f:
         f.write(head + "\n")
-    lines, n_put, n_gone = plan(pairs, f.name)
+    phases, n_put, n_gone = plan(pairs, f.name); began = time.time()
     print("sending %s..%s: %d files put, %d removed" % (base[:11], head[:11], n_put, n_gone))
     try:
-        sftp("\n".join(lines) + "\n", known)
+        run(phases, known)
+        print("sent in %d s" % (time.time() - began))
     finally:
         os.unlink(f.name)
     return base
