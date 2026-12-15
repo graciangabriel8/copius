@@ -34,5 +34,7 @@ try:
     d.q('a"b'); fail.append("a quote in a name is refused")
 except RuntimeError:
     pass
+a = d.argv("b", "k", "u")
+check(a.index("BatchMode=no") < a.index("-b"), "BatchMode=no before -b, or password login is off")
 print("\n".join("FAIL: " + f for f in fail) or "ovh-deploy plan: ok (%d lines)" % len(lines))
 sys.exit(1 if fail else 0)

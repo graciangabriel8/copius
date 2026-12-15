@@ -61,14 +61,19 @@ def git(*args):
     return subprocess.run(("git",) + args, stdout=subprocess.PIPE, check=True).stdout   # git's errors reach the log
 
 
+def argv(batch, known, user):
+    # BatchMode=no goes before -b: -b itself turns BatchMode on, ssh keeps the first value it is given, and BatchMode
+    # switches password login off (« Permission denied », 14 and 15 Dec 2026, with a password that was right).
+    return ["sshpass", "-e", "sftp", "-o", "BatchMode=no", "-b", batch, "-o", "StrictHostKeyChecking=yes",
+            "-o", "UserKnownHostsFile=" + known, "-o", "ConnectTimeout=30", "-o", "ServerAliveInterval=15", "%s@%s" % (user, HOST)]
+
+
 def sftp(batch, known):
     """One SFTP session running `batch`; its output, or a RuntimeError naming the step that failed."""
     with tempfile.NamedTemporaryFile("w", suffix=".sftp", delete=False) as f:
         f.write(batch)
     try:
-        r = subprocess.run(["sshpass", "-e", "sftp", "-b", f.name, "-o", "BatchMode=no", "-o", "StrictHostKeyChecking=yes",
-                            "-o", "UserKnownHostsFile=" + known, "-o", "ConnectTimeout=30", "-o", "ServerAliveInterval=15",
-                            "%s@%s" % (os.environ["OVH_SFTP_USER"], HOST)],
+        r = subprocess.run(argv(f.name, known, os.environ["OVH_SFTP_USER"]),
                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=SEND)
     except subprocess.TimeoutExpired:   # its message would print the command line, the user name in it
         raise RuntimeError("the SFTP session ran past %d minutes and was stopped" % (SEND // 60))
